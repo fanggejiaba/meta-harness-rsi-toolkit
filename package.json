@@ -1,0 +1,54 @@
+{
+  "name": "meta-harness-rsi-toolkit",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "The Meta-Harness RSI Toolkit: end-to-end optimization of model harnesses (Lee et al., 2026, https://arxiv.org/abs/2603.28052) with Organizer/Optimizer/Target isolation, Level 2 State (harness + scripts + stateless Target hooks) & Source evolution, dual paper/deep-evo profiles, experience-store CLI, anti-leakage hook, and full Launch+AMSP Explorer workbench.",
+  "keywords": [
+    "penguin-plugin",
+    "penguinharness",
+    "rsi",
+    "skills",
+    "hooks"
+  ],
+  "license": "Apache-2.0",
+  "author": {
+    "name": "fanggejiaba",
+    "url": "https://github.com/fanggejiaba"
+  },
+  "homepage": "https://github.com/fanggejiaba/meta-harness-rsi-toolkit#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fanggejiaba/meta-harness-rsi-toolkit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fanggejiaba/meta-harness-rsi-toolkit/issues"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "icon.svg",
+    "skills",
+    "hooks",
+    "workbenches",
+    "ifaces.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "penguin-gen-ifaces --project tsconfig.json --out ifaces.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@prismshadow/penguin-core": "^0.2.19",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^4.1.12",
+    "yaml": "^2.5.0"
+  }
+}

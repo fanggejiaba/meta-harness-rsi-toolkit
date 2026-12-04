@@ -1,0 +1,44 @@
+{
+  "name": "meta-harness-explorer",
+  "version": "0.3.0",
+  "type": "module",
+  "penguin": {
+    "version": "2026.12.05.1",
+    "icon": "ui/icon.svg",
+    "appCenter": {
+      "show": true,
+      "title": "Meta-Harness Explorer",
+      "titleZh": "Meta-Harness 演化浏览器",
+      "icon": "ui/icon.svg"
+    },
+    "modules": [
+      {
+        "name": "Workbench",
+        "requires": {
+          "host": {
+            "iface": "@prismshadow/penguin-server#WorkbenchHost",
+            "from": "Host"
+          }
+        },
+        "provides": {
+          "main": "@prismshadow/penguin-server#WorkbenchMain"
+        },
+        "contributes": {
+          "WebModule.sessionTabs": [
+            {
+              "id": "meta-harness-explorer.main",
+              "key": "main",
+              "title": "Meta-Harness Explorer",
+              "titleZh": "Meta-Harness 演化浏览器",
+              "renderer": {
+                "iframe": {
+                  "src": "ui/index.html"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

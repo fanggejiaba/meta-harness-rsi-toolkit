@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Meta-Harness Evolution Explorer</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #161d26;
+      --panel-2: #111821;
+      --border: #263241;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #4ea1ff;
+      --green: #3fb950;
+      --red: #f85149;
+      --amber: #d29922;
+      --purple: #a371f7;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 18px 22px; background: var(--bg); color: var(--text);
+      font-family: var(--font); font-size: 13px; line-height: 1.5;
+    }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e2c3d; color: var(--accent); border: 1px solid #2b425e; }
+    .badge.green { background: rgba(63,185,80,0.16); color: #7ee787; border-color: rgba(63,185,80,0.35); }
+    .badge.purple { background: rgba(163,113,247,0.16); color: #d2a8ff; border-color: rgba(163,113,247,0.35); }
+    .badge.amber { background: rgba(210,153,34,0.16); color: #f2cc60; border-color: rgba(210,153,34,0.35); }
+    .badge.red { background: rgba(248,81,73,0.16); color: #ff7b72; border-color: rgba(248,81,73,0.35); }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    select, input, button {
+      background: var(--panel); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: inherit;
+    }
+    button { cursor: pointer; background: #1c2a3a; border-color: #2f4b6c; transition: background .12s; }
+    button:hover { background: #24384e; }
+    button.primary { background: #1f6feb; border-color: #388bfd; color: #fff; font-weight: 500; }
+    button.primary:hover { background: #2f7ef5; }
+    button.danger { background: rgba(248,81,73,0.16); border-color: rgba(248,81,73,0.45); color: #ff7b72; }
+    button.danger:hover { background: rgba(248,81,73,0.28); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .drawer {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 16px; margin-bottom: 14px;
+    }
+    .drawer[hidden] { display: none; }
+    .form-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 10px; margin-top: 10px;
+    }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .field input, .field select { width: 100%; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kpi { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-size: 19px; font-weight: 600; margin-top: 2px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; margin-bottom: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .card h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .muted { color: var(--muted); }
+    svg { width: 100%; height: auto; display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+    .scroll { max-height: 300px; overflow: auto; }
+    .cell-pass { background: rgba(63, 185, 80, 0.22); color: #7ee787; text-align: center; font-weight: 600; }
+    .cell-mid { background: rgba(210, 153, 34, 0.22); color: #f2cc60; text-align: center; }
+    .cell-fail { background: rgba(248, 81, 73, 0.18); color: #ff7b72; text-align: center; }
+    pre.diff, pre.stream {
+      background: #0b1016; border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+      font-family: var(--mono); font-size: 11px; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-word;
+    }
+    .diff-add { color: #7ee787; }
+    .diff-del { color: #ff7b72; }
+    .bar { display: flex; height: 14px; border-radius: 6px; overflow: hidden; margin: 8px 0; background: #0c1117; }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+    .empty { text-align: center; padding: 32px 16px; color: var(--muted); }
+    .run-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 6px;
+      background: var(--panel); cursor: pointer;
+    }
+    .run-row.active { border-color: var(--accent); background: #1a2634; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>
+      Meta-Harness Evolution Explorer
+      <span class="badge">arXiv:2603.28052</span>
+      <span class="badge purple">v0.3.0</span>
+    </h1>
+    <div class="controls">
+      <select id="expSelect"><option value="">Loading experiments…</option></select>
+      <button id="toggleLaunchBtn" class="primary">+ Launch Run</button>
+      <button id="toggleSyncBtn">Sync Harbor / TB2</button>
+      <button id="exportBtn" title="Export current experiment to RFC-0002 leaderboard layout">Export RFC-0002</button>
+      <input id="regDir" type="text" placeholder="Register OUT/ path…" style="width:190px" />
+      <button id="regBtn">Register</button>
+      <button id="refreshBtn">Refresh</button>
+    </div>
+  </header>
+
+  <div id="statusBar" class="muted" style="margin-bottom:10px;"></div>
+
+  <!-- Launch Evolution Run Drawer -->
+  <section id="launchDrawer" class="drawer" hidden>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>Launch Meta-Harness Optimization Run</strong>
+      <div class="controls">
+        <button id="presetDemoBtn" type="button">Preset: 6-Case Demo</button>
+        <button id="chooseModelBtn" type="button">Model: <span id="chosenModelLabel">Session Default</span></button>
+        <button id="launchSubmitBtn" class="primary" type="button">Start Evolution</button>
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>Organizer Agent</label>
+        <select id="fOrganizer"><option value="">Default Workbench Agent</option></select>
+      </div>
+      <div class="field">
+        <label>Target Agent (`test_agent_id`)</label>
+        <input id="fTarget" type="text" value="create: mh_target_agent" placeholder="existing_id or create: mh_target" />
+      </div>
+      <div class="field">
+        <label>Search Benchmark (`benchmark_id`)</label>
+        <input id="fBench" type="text" value="meta-harness-context-bench" />
+      </div>
+      <div class="field">
+        <label>Held-Out Test Benchmark (optional)</label>
+        <input id="fTestBench" type="text" placeholder="e.g. gdpevo-essential-test" />
+      </div>
+      <div class="field">
+        <label>Harness Mode</label>
+        <select id="fMode">
+          <option value="state">state (Level 2: harness + scripts + Target hooks)</option>
+          <option value="source">source (Harbor Terminus2 / Python / CLI)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Algorithm Profile</label>
+        <select id="fProfile">
+          <option value="paper">paper (Strict Algorithm 1)</option>
+          <option value="deep-evo">deep-evo (Parallel P + Attribution + Warm-Start)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Iterations (`T`)</label>
+        <input id="fIter" type="number" min="1" max="30" value="2" />
+      </div>
+      <div class="field">
+        <label>Candidates / Iter (`P`)</label>
+        <input id="fCand" type="number" min="1" max="5" value="2" />
+      </div>
+      <div class="field">
+        <label>Warm-Start Prior OUT/ (deep-evo)</label>
+        <input id="fWarmStart" type="text" placeholder="Optional prior OUT/ directory" />
+      </div>
+    </div>
+  </section>
+
+  <!-- Sync Harbor / TB2 Drawer -->
+  <section id="syncDrawer" class="drawer" hidden>
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>Sync Remote / Local Harbor &amp; TerminalBench-2 Run</strong>
+      <button id="syncSubmitBtn" class="primary" type="button">Sync Into Explorer</button>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>Experiment ID</label>
+        <input id="sId" type="text" placeholder="e.g. tb2_opus46_haiku45_t1" />
+      </div>
+      <div class="field">
+        <label>Harbor `logs/<run>` Path</label>
+        <input id="sLogs" type="text" placeholder="/path/to/logs/run_name" />
+      </div>
+      <div class="field">
+        <label>Harbor `jobs/<run>` Path (optional)</label>
+        <input id="sJobs" type="text" placeholder="/path/to/jobs/run_name" />
+      </div>
+      <div class="field">
+        <label>Agents `.py` Directory (optional)</label>
+        <input id="sAgents" type="text" placeholder="/path/to/agents" />
+      </div>
+    </div>
+  </section>
+
+  <!-- Live Runs & AMSP Activity Monitor -->
+  <section id="runsPanel" class="card" style="margin-bottom:14px" hidden>
+    <h2>
+      Live Runs &amp; AMSP Activity Stream
+      <div class="controls">
+        <span id="liveModeBadge" class="badge">Idle</span>
+        <button id="stopRunBtn" class="danger" hidden>Stop Active Run</button>
+      </div>
+    </h2>
+    <div class="grid" style="margin-bottom:0">
+      <div id="runsList" class="scroll" style="max-height:220px"></div>
+      <pre id="amspStream" class="stream">Select a launched run to follow its live AMSP tool calls and Organizer output.</pre>
+    </div>
+  </section>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Pareto Frontier: Score vs. Context Tokens <span class="muted" style="font-size:11px">Paper Fig. 3</span></h2>
+      <div id="paretoChart"></div>
+    </div>
+    <div class="card">
+      <h2>Iteration Evolution Trajectory <span class="muted" style="font-size:11px">Paper Fig. 1</span></h2>
+      <div id="trajChart"></div>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>
+        Per-Case Flip Matrix
+        <label style="font-size:11px;font-weight:400;color:var(--muted)">
+          <input type="checkbox" id="changedOnly" /> Changed cases only
+        </label>
+      </h2>
+      <div class="scroll" id="flipMatrix"></div>
+    </div>
+    <div class="card">
+      <h2>
+        Causal Harness Diff (File &amp; Level 2 Bundle)
+        <span class="controls">
+          <select id="diffFrom"></select>
+          <span class="muted">→</span>
+          <select id="diffTo"></select>
+        </span>
+      </h2>
+      <pre class="diff" id="diffView">Select two versions to inspect their harness diff.</pre>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Proposer Filesystem Access Telemetry <span class="muted" style="font-size:11px">Paper Table 8</span></h2>
+      <div id="accessPanel" class="muted">No proposer_access_stats.json recorded yet.</div>
+    </div>
+    <div class="card">
+      <h2>Causal Attribution Ledger <span class="muted" style="font-size:11px">deep-evo</span></h2>
+      <div id="attributionPanel" class="scroll" style="max-height:170px">
+        <span class="muted">No attribution.jsonl entries recorded (enabled in profile: deep-evo).</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Chronological Evolution Log</h2>
+    <div class="scroll" id="historyTable"></div>
+  </section>
+
+  <script type="module">
+    const API = "../api";
+    const SDK_URL = "../sdk/workbench.js";
+    let sdk = undefined; // lazy-loaded PenguinHarness v0.2.21 page SDK
+    let currentExp = null;
+    let chosenModel = null;
+    let activeReader = null;
+    let activeRunSessionId = null;
+    let amspLines = [];
+
+    async function loadSdk() {
+      if (sdk !== undefined) return sdk;
+      try {
+        sdk = await import(SDK_URL);
+      } catch {
+        sdk = null;
+      }
+      return sdk;
+    }
+
+    async function apiReq(p, body = undefined) {
+      const res = await fetch(
+        `${API}${p}`,
+        body === undefined
+          ? {}
+          : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+    }
+
+    function setStatus(msg) {
+      document.getElementById("statusBar").textContent = msg;
+    }
+
+    function appendAmspLine(line) {
+      amspLines.push(line);
+      if (amspLines.length > 160) amspLines = amspLines.slice(-160);
+      const el = document.getElementById("amspStream");
+      el.textContent = amspLines.join("\n");
+      el.scrollTop = el.scrollHeight;
+    }
+
+    async function followRun(run) {
+      if (activeReader) {
+        try { activeReader.close(); } catch {}
+        activeReader = null;
+      }
+      activeRunSessionId = run.sessionId;
+      amspLines = [`[${run.createdAt}] Session ${run.sessionId} (${run.profile}/${run.harnessMode} on ${run.benchmarkId})`];
+      document.getElementById("amspStream").textContent = amspLines.join("\n");
+
+      const stopBtn = document.getElementById("stopRunBtn");
+      const badge = document.getElementById("liveModeBadge");
+      const pageSdk = await loadSdk();
+      stopBtn.hidden = run.status !== "running" || !pageSdk;
+
+      if (pageSdk && typeof pageSdk.followSession === "function") {
+        badge.textContent = run.status === "running" ? "AMSP Live" : "AMSP Replay";
+        badge.className = `badge ${run.status === "running" ? "green" : ""}`;
+        try {
+          activeReader = pageSdk.followSession(run.sessionId, { tailLimit: 25 });
+          activeReader.on("event", ({ record }) => {
+            const pt = record.payload?.type || record.type || "event";
+            const ts = (record.timestamp || "").slice(11, 19);
+            if (pt === "tool_call") {
+              appendAmspLine(`[${ts}] TOOL -> ${record.payload?.tool_name || record.payload?.name || "tool"}`);
+            } else if (pt === "hook") {
+              appendAmspLine(`[${ts}] HOOK [${record.payload?.name || ""}] ${record.payload?.decision || ""}: ${record.payload?.reason || ""}`);
+            } else if (pt === "partial_text" && record.payload?.text) {
+              const snippet = String(record.payload.text).replace(/\s+/g, " ").slice(0, 140);
+              appendAmspLine(`[${ts}] TEXT: ${snippet}`);
+            } else if (pt === "task_end") {
+              appendAmspLine(`[${ts}] TASK_END (refreshing runs & experiments...)`);
+              refreshRuns();
+              refreshList(currentExp?.id);
+            }
+          });
+          activeReader.on("error", () => {
+            badge.textContent = "Polling";
+            activeReader = null;
+          });
+        } catch {
+          badge.textContent = "Polling";
+        }
+      } else {
+        badge.textContent = "Polling";
+        if (run.finalText) appendAmspLine(`\n--- Final Output ---\n${run.finalText.slice(0, 2000)}`);
+        if (run.error) appendAmspLine(`\n--- Error ---\n${run.error}`);
+      }
+    }
+
+    async function refreshRuns() {
+      try {
+        const { runs } = await apiReq("/runs");
+        const panel = document.getElementById("runsPanel");
+        if (!runs.length) {
+          panel.hidden = true;
+          return;
+        }
+        panel.hidden = false;
+        document.getElementById("runsList").innerHTML = runs
+          .map((r) => {
+            const tone = r.status === "running" ? "amber" : r.status === "completed" ? "green" : "red";
+            const active = r.sessionId === activeRunSessionId ? " active" : "";
+            return `<div class="run-row${active}" data-sid="${esc(r.sessionId)}">
+              <div>
+                <div><b>${esc(r.benchmarkId)}</b> <span class="muted">· ${esc(r.testAgentId)}</span></div>
+                <div class="muted" style="font-size:11px">${esc(r.profile)} / ${esc(r.harnessMode)} · T=${r.iterations}, P=${r.candidatesPerIteration} · ${esc(r.createdAt)}</div>
+              </div>
+              <span class="badge ${tone}">${esc(r.stopped ? "stopped" : r.status)}</span>
+            </div>`;
+          })
+          .join("");
+        document.querySelectorAll(".run-row").forEach((el) => {
+          el.addEventListener("click", () => {
+            const target = runs.find((x) => x.sessionId === el.dataset.sid);
+            if (target) {
+              followRun(target);
+              refreshRuns();
+            }
+          });
+        });
+      } catch {
+        // ignore if host doesn't expose /runs
+      }
+    }
+
+    function renderPareto(detail) {
+      const cands = detail.candidates || [];
+      const paretoSet = new Set(((detail.frontier && detail.frontier._pareto) || []).map((p) => p.version));
+      const pts = cands.filter((c) => typeof c.score === "number");
+      if (!pts.length) {
+        document.getElementById("paretoChart").innerHTML = `<div class="empty">No measured candidates yet.</div>`;
+        return;
+      }
+      const W = 460, H = 220, P = 36;
+      const xs = pts.map((c, i) => (typeof c.mean_context_tokens === "number" ? c.mean_context_tokens : i + 1));
+      const ys = pts.map((c) => c.score);
+      const minX = Math.min(...xs), maxX = Math.max(...xs, minX + 1);
+      const minY = Math.max(0, Math.min(...ys) - 5), maxY = Math.min(100, Math.max(...ys) + 5);
+      const sx = (x) => P + ((x - minX) / (maxX - minX || 1)) * (W - 2 * P);
+      const sy = (y) => H - P - ((y - minY) / (maxY - minY || 1)) * (H - 2 * P);
+
+      const pPts = pts.map((c, i) => ({ ...c, _x: xs[i] })).filter((c) => paretoSet.has(c.version)).sort((a, b) => a._x - b._x);
+      const poly = pPts.map((c) => `${sx(c._x).toFixed(1)},${sy(c.score).toFixed(1)}`).join(" ");
+      const dots = pts.map((c, i) => {
+        const isP = paretoSet.has(c.version);
+        return `<circle cx="${sx(xs[i]).toFixed(1)}" cy="${sy(c.score).toFixed(1)}" r="${isP ? 5.5 : 4}" fill="${isP ? "#3fb950" : "#4ea1ff"}" opacity="${isP ? 1 : 0.65}">
+          <title>v${c.version} ${esc(c.name)} | score=${c.score} | ctx=${c.mean_context_tokens ?? "n/a"}</title>
+        </circle>`;
+      }).join("");
+
+      document.getElementById("paretoChart").innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}">
+          <line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="#314154" />
+          <line x1="${P}" y1="${P}" x2="${P}" y2="${H - P}" stroke="#314154" />
+          ${pPts.length > 1 ? `<polyline fill="none" stroke="#3fb950" stroke-width="2" points="${poly}" />` : ""}
+          ${dots}
+          <text x="${W / 2}" y="${H - 8}" fill="#8b9bb0" font-size="10" text-anchor="middle">Mean Context Tokens (lower is better)</text>
+          <text x="12" y="${H / 2}" fill="#8b9bb0" font-size="10" transform="rotate(-90 12 ${H / 2})" text-anchor="middle">Score</text>
+        </svg>`;
+    }
+
+    function renderTrajectory(detail) {
+      const cands = detail.candidates || [];
+      if (!cands.length) {
+        document.getElementById("trajChart").innerHTML = `<div class="empty">No iterations recorded yet.</div>`;
+        return;
+      }
+      const W = 460, H = 220, P = 36;
+      const sx = (i) => P + (i / Math.max(1, cands.length - 1)) * (W - 2 * P);
+      const sy = (y) => H - P - (Math.max(0, Math.min(100, y)) / 100) * (H - 2 * P);
+
+      let best = -Infinity;
+      const bestLine = cands.map((c, i) => {
+        best = Math.max(best, c.score ?? 0);
+        return `${sx(i).toFixed(1)},${sy(best).toFixed(1)}`;
+      }).join(" ");
+      const pts = cands.map((c, i) =>
+        `<circle cx="${sx(i).toFixed(1)}" cy="${sy(c.score ?? 0).toFixed(1)}" r="4.5" fill="#4ea1ff">
+          <title>v${c.version} (iter ${c.iteration ?? 0}): ${esc(c.name)} = ${c.score}</title>
+        </circle>`
+      ).join("");
+
+      document.getElementById("trajChart").innerHTML = `
+        <svg viewBox="0 0 ${W} ${H}">
+          <line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="#314154" />
+          <line x1="${P}" y1="${P}" x2="${P}" y2="${H - P}" stroke="#314154" />
+          <polyline fill="none" stroke="#3fb950" stroke-width="2" points="${bestLine}" />
+          ${pts}
+          <text x="${W / 2}" y="${H - 8}" fill="#8b9bb0" font-size="10" text-anchor="middle">Measured Candidate Version</text>
+          <text x="12" y="${H / 2}" fill="#8b9bb0" font-size="10" transform="rotate(-90 12 ${H / 2})" text-anchor="middle">Score (0-100)</text>
+        </svg>`;
+    }
+
+    function renderFlipMatrix(detail) {
+      const cands = detail.candidates || [];
+      const changedOnly = document.getElementById("changedOnly").checked;
+      const caseSet = new Set();
+      for (const c of cands) for (const k of Object.keys(c.cases || {})) caseSet.add(k);
+      let caseIds = [...caseSet].sort();
+      if (changedOnly) {
+        caseIds = caseIds.filter((cid) => {
+          const vals = cands.map((c) => {
+            const v = (c.cases || {})[cid];
+            return typeof v === "number" ? v : v?.mean_score;
+          });
+          return new Set(vals).size > 1;
+        });
+      }
+      if (!caseIds.length || !cands.length) {
+        document.getElementById("flipMatrix").innerHTML = `<div class="empty">No per-case rows to display.</div>`;
+        return;
+      }
+      const head = `<tr><th>Case</th>${cands.map((c) => `<th>v${c.version}</th>`).join("")}</tr>`;
+      const rows = caseIds.map((cid) => {
+        const tds = cands.map((c) => {
+          const raw = (c.cases || {})[cid];
+          const sc = typeof raw === "number" ? raw : raw?.mean_score;
+          if (typeof sc !== "number") return `<td class="muted">—</td>`;
+          const cls = sc >= 80 ? "cell-pass" : sc > 0 ? "cell-mid" : "cell-fail";
+          return `<td class="${cls}">${sc.toFixed(0)}</td>`;
+        }).join("");
+        return `<tr><td><code>${esc(cid)}</code></td>${tds}</tr>`;
+      }).join("");
+      document.getElementById("flipMatrix").innerHTML = `<table><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function renderAccess(stats) {
+      const el = document.getElementById("accessPanel");
+      if (!stats) {
+        el.innerHTML = `<span class="muted">No proposer_access_stats.json recorded yet (run mh-db.mjs audit-access).</span>`;
+        return;
+      }
+      const b = stats.breakdown || {};
+      const hs = b.harness_source?.pct || 0;
+      const tr = b.execution_traces?.pct || 0;
+      const sc = b.score_summaries?.pct || 0;
+      const ot = b.other?.pct || 0;
+      el.innerHTML = `
+        <div>Median files/iter: <b>${stats.files_read_per_iteration_median ?? 0}</b>
+        (range ${(stats.files_read_per_iteration_range || [0, 0]).join("–")}) ·
+        Distinct versions: <b>${stats.distinct_prior_versions_inspected ?? 0}</b> ·
+        Blocked leaks: <b style="color:var(--amber)">${stats.denied_leakage_attempts ?? 0}</b></div>
+        <div class="bar">
+          <div style="width:${hs}%;background:#4ea1ff" title="Harness Source ${hs}%"></div>
+          <div style="width:${tr}%;background:#3fb950" title="Execution Traces ${tr}%"></div>
+          <div style="width:${sc}%;background:#d29922" title="Score Summaries ${sc}%"></div>
+          <div style="width:${ot}%;background:#8b9bb0" title="Other ${ot}%"></div>
+        </div>
+        <div class="legend">
+          <span><i class="dot" style="background:#4ea1ff"></i>Harness Source (${hs}%)</span>
+          <span><i class="dot" style="background:#3fb950"></i>Execution Traces (${tr}%)</span>
+          <span><i class="dot" style="background:#d29922"></i>Score Summaries (${sc}%)</span>
+          <span><i class="dot" style="background:#8b9bb0"></i>Other (${ot}%)</span>
+        </div>`;
+    }
+
+    function renderAttribution(rows) {
+      const el = document.getElementById("attributionPanel");
+      if (!rows || !rows.length) {
+        el.innerHTML = `<span class="muted">No attribution.jsonl entries recorded (enabled in profile: deep-evo).</span>`;
+        return;
+      }
+      const body = rows.map((r) => `
+        <tr>
+          <td>v${r.version}</td>
+          <td><code>${esc(r.axis || "—")}</code></td>
+          <td><b>${typeof r.hit_rate === "number" ? `${(r.hit_rate * 100).toFixed(0)}%` : "—"}</b></td>
+          <td style="color:#7ee787">+${(r.predicted_hits || []).length}</td>
+          <td style="color:#ff7b72">-${(r.unpredicted_regressions || []).length}</td>
+        </tr>`).join("");
+      el.innerHTML = `<table><thead><tr><th>Ver</th><th>Axis</th><th>Hit Rate</th><th>Hits</th><th>Regress</th></tr></thead><tbody>${body}</tbody></table>`;
+    }
+
+    function renderHistory(detail) {
+      const rows = detail.history || [];
+      if (!rows.length) {
+        document.getElementById("historyTable").innerHTML = `<div class="empty">No evolution_summary.jsonl rows yet.</div>`;
+        return;
+      }
+      const body = rows.map((r) => `
+        <tr>
+          <td>${esc(r.iteration)}</td>
+          <td>${r.version !== null && r.version !== undefined ? `v${r.version}` : "—"}</td>
+          <td><code>${esc(r.name || r.agent)}</code></td>
+          <td>${esc(r.axis || "—")}</td>
+          <td><b>${typeof r.score === "number" ? r.score.toFixed(2) : esc(r.avg_pass_rate ?? "—")}</b></td>
+          <td>${esc(r.mean_context_tokens ?? "—")}</td>
+          <td>${esc(r.outcome || "")}</td>
+          <td class="muted">${esc((r.hypothesis || "").slice(0, 120))}</td>
+        </tr>`).join("");
+      document.getElementById("historyTable").innerHTML = `
+        <table>
+          <thead><tr><th>Iter</th><th>Ver</th><th>Candidate</th><th>Axis</th><th>Score</th><th>Ctx Tok</th><th>Outcome</th><th>Hypothesis</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    }
+
+    async function loadDiff() {
+      if (!currentExp) return;
+      const from = document.getElementById("diffFrom").value;
+      const to = document.getElementById("diffTo").value;
+      if (!from || !to) return;
+      const data = await apiReq(`/experiments/${encodeURIComponent(currentExp.id)}/diff?from=${from}&to=${to}`);
+      const html = (data.diff || "(identical)").split("\n").map((line) => {
+        if (line.startsWith("+")) return `<span class="diff-add">${esc(line)}</span>`;
+        if (line.startsWith("-")) return `<span class="diff-del">${esc(line)}</span>`;
+        return esc(line);
+      }).join("\n");
+      document.getElementById("diffView").innerHTML = html;
+    }
+
+    async function loadDetail(id) {
+      if (!id) return;
+      const detail = await apiReq(`/experiments/${encodeURIComponent(id)}`);
+      currentExp = detail;
+      const best = detail.frontier?._best_overall;
+      const h0 = (detail.candidates || [])[0];
+      const delta = best && h0 && typeof best.score === "number" && typeof h0.score === "number" ? best.score - h0.score : null;
+      const attrRates = (detail.attribution || []).filter((a) => typeof a.hit_rate === "number").map((a) => a.hit_rate);
+      const meanHit = attrRates.length ? `${((100 * attrRates.reduce((a, b) => a + b, 0)) / attrRates.length).toFixed(0)}%` : "—";
+      document.getElementById("kpis").innerHTML = [
+        ["Best Score", best ? best.score.toFixed(2) : "—"],
+        ["Gain vs H0", delta !== null ? `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}` : "—"],
+        ["Pareto Frontier", (detail.frontier?._pareto || []).length],
+        ["Measured Versions", (detail.candidates || []).length],
+        ["Best Ctx Tokens", best?.mean_context_tokens ?? "—"],
+        ["Mode / Profile", `${detail.meta?.harness_mode || "state"} · ${detail.meta?.profile || "paper"}`],
+        ["Attr Hit Rate", meanHit],
+      ].map(([l, v]) => `<div class="kpi"><div class="label">${l}</div><div class="val">${esc(v)}</div></div>`).join("");
+
+      const opts = (detail.candidates || []).map((c) => `<option value="${c.version}">v${c.version} (${esc(c.name)})</option>`).join("");
+      document.getElementById("diffFrom").innerHTML = opts;
+      document.getElementById("diffTo").innerHTML = opts;
+      if ((detail.candidates || []).length >= 2) {
+        document.getElementById("diffFrom").value = String(detail.candidates[0].version);
+        document.getElementById("diffTo").value = String(best ? best.version : detail.candidates[detail.candidates.length - 1].version);
+        await loadDiff();
+      }
+      renderPareto(detail);
+      renderTrajectory(detail);
+      renderFlipMatrix(detail);
+      renderAccess(detail.access_stats);
+      renderAttribution(detail.attribution);
+      renderHistory(detail);
+    }
+
+    async function refreshList(selectId = null) {
+      const { experiments } = await apiReq("/experiments");
+      const sel = document.getElementById("expSelect");
+      if (!experiments.length) {
+        sel.innerHTML = `<option value="">No experiments registered yet</option>`;
+        setStatus("Launch a new Meta-Harness run, sync a Harbor/TB2 run, or register an existing OUT/ directory.");
+        return;
+      }
+      sel.innerHTML = experiments.map((e) => `<option value="${esc(e.id)}">${esc(e.label)} [${e.profile || "paper"}] (${e.total_events} events)</option>`).join("");
+      const target = selectId || experiments[0].id;
+      sel.value = target;
+      setStatus(`Loaded ${experiments.length} experiment(s).`);
+      await loadDetail(target);
+    }
+
+    async function initMeta() {
+      try {
+        const meta = await apiReq("/meta");
+        const orgSel = document.getElementById("fOrganizer");
+        for (const a of meta.agents || []) {
+          const opt = document.createElement("option");
+          opt.value = a.agentId;
+          opt.textContent = a.agentId;
+          orgSel.appendChild(opt);
+        }
+        if (!meta.capabilities?.canLaunch) {
+          document.getElementById("launchSubmitBtn").disabled = true;
+        }
+      } catch {
+        // ignore meta fetch errors
+      }
+    }
+
+    document.getElementById("toggleLaunchBtn").addEventListener("click", () => {
+      const d = document.getElementById("launchDrawer");
+      d.hidden = !d.hidden;
+      document.getElementById("syncDrawer").hidden = true;
+    });
+    document.getElementById("toggleSyncBtn").addEventListener("click", () => {
+      const d = document.getElementById("syncDrawer");
+      d.hidden = !d.hidden;
+      document.getElementById("launchDrawer").hidden = true;
+    });
+    document.getElementById("presetDemoBtn").addEventListener("click", () => {
+      document.getElementById("fTarget").value = "create: mh_demo_agent";
+      document.getElementById("fBench").value = "meta-harness-context-bench";
+      document.getElementById("fTestBench").value = "";
+      document.getElementById("fMode").value = "state";
+      document.getElementById("fProfile").value = "paper";
+      document.getElementById("fIter").value = "2";
+      document.getElementById("fCand").value = "2";
+    });
+    document.getElementById("chooseModelBtn").addEventListener("click", async () => {
+      const pageSdk = await loadSdk();
+      if (!pageSdk || typeof pageSdk.chooseChatModel !== "function") {
+        setStatus("Open this workbench inside PenguinHarness Web App to pick a model via the host selector.");
+        return;
+      }
+      try {
+        const picked = await pageSdk.chooseChatModel(chosenModel);
+        if (picked) {
+          chosenModel = { provider: picked.provider, modelId: picked.modelId };
+          document.getElementById("chosenModelLabel").textContent = picked.label || `${picked.provider}/${picked.modelId}`;
+        }
+      } catch (err) {
+        setStatus(`Model picker unavailable: ${err.message}`);
+      }
+    });
+    document.getElementById("launchSubmitBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiReq("/runs/launch", {
+          organizerAgentId: document.getElementById("fOrganizer").value || undefined,
+          testAgentId: document.getElementById("fTarget").value.trim(),
+          benchmarkId: document.getElementById("fBench").value.trim(),
+          testBenchmarkId: document.getElementById("fTestBench").value.trim() || undefined,
+          harnessMode: document.getElementById("fMode").value,
+          profile: document.getElementById("fProfile").value,
+          iterations: Number(document.getElementById("fIter").value || 2),
+          candidatesPerIteration: Number(document.getElementById("fCand").value || 2),
+          warmStartFrom: document.getElementById("fWarmStart").value.trim() || undefined,
+          ...(chosenModel ? { model: chosenModel } : {}),
+        });
+        document.getElementById("launchDrawer").hidden = true;
+        setStatus(`Launched Meta-Harness Organizer session: ${res.run.sessionId}`);
+        await refreshRuns();
+        await followRun(res.run);
+      } catch (err) {
+        setStatus(`Launch failed: ${err.message}`);
+      }
+    });
+    document.getElementById("stopRunBtn").addEventListener("click", async () => {
+      if (!activeRunSessionId) return;
+      const pageSdk = await loadSdk();
+      if (!pageSdk || typeof pageSdk.abortSession !== "function") return;
+      try {
+        await pageSdk.abortSession(activeRunSessionId);
+        setStatus(`Requested stop for session ${activeRunSessionId}.`);
+        await refreshRuns();
+      } catch (err) {
+        setStatus(`Stop failed: ${err.message}`);
+      }
+    });
+    document.getElementById("syncSubmitBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiReq("/experiments/sync-harbor", {
+          id: document.getElementById("sId").value.trim() || undefined,
+          logsDir: document.getElementById("sLogs").value.trim() || undefined,
+          jobsDir: document.getElementById("sJobs").value.trim() || undefined,
+          agentsDir: document.getElementById("sAgents").value.trim() || undefined,
+        });
+        document.getElementById("syncDrawer").hidden = true;
+        setStatus(`Synced ${res.synced_candidates} candidate(s) into "${res.id}".`);
+        await refreshList(res.id);
+      } catch (err) {
+        setStatus(`Sync failed: ${err.message}`);
+      }
+    });
+    document.getElementById("exportBtn").addEventListener("click", async () => {
+      if (!currentExp) return setStatus("Select an experiment first before exporting RFC-0002.");
+      try {
+        const res = await apiReq(`/experiments/${encodeURIComponent(currentExp.id)}/export-rfc0002`, {});
+        setStatus(`Exported RFC-0002 package (${res.train_phases} train phases, winner v${res.winner_version}) -> ${res.exported_dir}`);
+      } catch (err) {
+        setStatus(`Export failed: ${err.message}`);
+      }
+    });
+
+    document.getElementById("expSelect").addEventListener("change", (e) => loadDetail(e.target.value));
+    document.getElementById("changedOnly").addEventListener("change", () => currentExp && renderFlipMatrix(currentExp));
+    document.getElementById("diffFrom").addEventListener("change", loadDiff);
+    document.getElementById("diffTo").addEventListener("change", loadDiff);
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      refreshRuns();
+      refreshList(currentExp?.id);
+    });
+    document.getElementById("regBtn").addEventListener("click", async () => {
+      const dir = document.getElementById("regDir").value.trim();
+      if (!dir) return;
+      try {
+        const json = await apiReq("/experiments/register", { dir });
+        document.getElementById("regDir").value = "";
+        await refreshList(json.id);
+      } catch (err) {
+        setStatus(`Register failed: ${err.message}`);
+      }
+    });
+
+    Promise.all([initMeta(), refreshRuns(), refreshList()]).catch((err) => {
+      setStatus(`Failed to load workbench API: ${err.message}`);
+    });
+    setInterval(() => refreshRuns(), 8000);
+  </script>
+</body>
+</html>
