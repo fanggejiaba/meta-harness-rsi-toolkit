@@ -2,7 +2,7 @@
 
 A full RFC-0003 PenguinHarness RSI plugin implementing **[Meta-Harness: End-to-End Optimization of Model Harnesses](https://arxiv.org/abs/2603.28052)** (Yoonho Lee et al., Stanford University, 2026; upstream [`stanford-iris-lab/meta-harness`](https://github.com/stanford-iris-lab/meta-harness)).
 
-## Architecture Highlights (`v0.3.0`)
+## Architecture Highlights (`v1.0.0`)
 
 1. **Three-Agent Isolation (`Organizer / Optimizer / Target`)**:
    - **Organizer** prepares the experiment, launches an isolated **Optimizer** session via `penguin run --background`, and independently measures frozen `H0` vs. winning `H*` on any held-out `test_benchmark_id`.
@@ -32,9 +32,11 @@ When invoked, this plugin:
 - Runs local Node 24 ESM scripts (`scripts/mh-*.mjs`), `hooks/guard.mjs`, optional stateless Target hooks (`hooks/mh-target/`), `tar`, `shasum`, and optional Harbor / Python validation subprocesses (`python3 -m py_compile`, `harbor run`) strictly within declared experiment, Target, and Benchmark directories;
 - Never accesses `.vault.toml`, credentials, or private rubrics from the Proposer/Optimizer role, and never phones home or transmits user data over external networks.
 
-## Empirical Verification (`v0.3.0`)
+## Empirical Verification (Dual Closed Loops)
 
-All scores below are live measurements collected on real PenguinHarness deployments (never copied from the original paper's published numbers; our independent TerminalBench-2 `source`-mode reproduction is tracked separately for `v1.0.0`).
+Full bilingual academic reproduction & trajectory attribution report: **[English Report](https://github.com/fanggejiaba/meta-harness-rsi-toolkit/blob/main/docs/reproduction-report.md)** · **[中文完整技术报告](https://github.com/fanggejiaba/meta-harness-rsi-toolkit/blob/main/docs/reproduction-report.zh.md)**.
+
+All scores below are live measurements collected on real Harbor / PenguinHarness deployments (never copied from the original paper's published numbers).
 
 ### 1. All 6 Official `Prism-Shadow/gdpevo-essential` Scenarios (Harbor `0.23.0` + `penguin_agent:PenguinAgent`)
 
@@ -52,14 +54,31 @@ Matched evaluation on frozen `deepseek/deepseek-flash` (`thinking=max`, `penguin
 
 - **Per-task outcome across 30 unseen Held-out Test tasks**: **20 UP / 4 TIE / 6 DOWN** (5/6 scenarios gained; 0 exceptions).
 - **Efficiency gains on top winners**: On `engineering-portfolio-analytics` (`+34.09`) and `coverage-review` (`+18.00`), evolved Level 2 deterministic skills reduced held-out test cost by `-55%` and `-32%` and wall-clock runtime by `-74%` and `-35%`, respectively.
-- **Trace-driven generalization hardening**: Inspecting the regressions on `court-clerk-operations-test-001` and `financial-control-test-005` revealed over-committed deterministic helpers on unseen task schemas, which directly motivated the **Fail-Open Deterministic Tooling** contract in `references/proposer.md` and `references/gdpevo-harbor.md`.
+- **Trace-driven generalization hardening**: Inspecting the regressions on `court-clerk-operations-test-001` and `financial-control-test-005` revealed over-committed deterministic helpers on unseen task schemas, which directly motivated the **Fail-Open Deterministic Tooling** contract in `references/proposer.md` and `references/harbor-continuous.md`.
 
 ### 2. Local PenguinHarness `v0.2.21` Multi-Agent Isolation & Guardrail Verification (`meta-harness-context-bench`)
 
 End-to-end 3-agent run (`Organizer → Optimizer → Target`, Target `deepseek/deepseek-flash` `low`, Proposer `penguin-go/deepseek-v4-pro` `high`, `profile: deep-evo`, `T=2, P=2`):
 - **Autonomous Level 2 progression**: `v1 H0 (baseline) = 98.00 (11.0s)` → `v2 two_stage_provenance_index = 98.67 (+0.67)` → **`v4 full_keypath_config_citation = 99.33 (+1.33, 9.8s, causal attribution hit_rate = 1.0 across all 4 candidates)`**.
 - **Runtime `hooks/guard.mjs` Table-8 telemetry**: **142 verified file reads** (median **44 files/iter**, range 35–54 across 5 distinct prior versions) and **3 live leakage attempts hard-blocked (`decision: "deny"`)** inside macOS Seatbelt sandbox.
-- **Workbench & RFC-0002 export**: All 7 live experiments (Demo + 6 `GDPevo-essential` runs) verified against `meta-harness-explorer` API routes (registration, Pareto/attribution views, multi-file bundle diffs up to 55 KB) and `mh-db.mjs export-rfc0002`.
+- **Workbench & RFC-0002 export**: All 8 live experiments (Demo + 6 `GDPevo-essential` runs + 9-iteration `TerminalBench-2` reproduction) verified against `meta-harness-explorer` API routes (registration, Pareto/attribution views, Table-8 audit, multi-file diffs) and RFC-0002 v1.2.0 `mh-db.mjs export-rfc0002`.
+
+### 3. TerminalBench-2 `source`-Mode Reproduction (89 Tasks, 9 Autonomous Iterations, Paper §4.3 Track)
+
+Zero-intervention outer-loop source evolution starting from unmodified upstream `agents/baseline_kira.py` (`Proposer = Claude Opus 4.6 max`, `Solver = AWS Bedrock Claude Haiku 4.5`, `--trials 1`, `--concurrent 4`, `0` Bedrock rate-limit errors across all runs; full analysis in [reproduction-report.md](https://github.com/fanggejiaba/meta-harness-rsi-toolkit/blob/main/docs/reproduction-report.md)):
+
+| Iter | Agent | Disk Pass (`N=89`) | Exact McNemar vs. KIRA | Solver Cost | Mean Turns | Notes |
+| :-: | :--- | :---: | :---: | :---: | :---: | :--- |
+| 0 | `kira-baseline` (`H0`) | `21/89` (`23.60%`) | — | `$347.84` | `351.5` | Legacy `4×` timeout + 19,068 no-tool warning loops |
+| 0 | `terminus2-baseline` | `25/89` (`28.09%`) | — | `$87.30` | `104.1` | Reference Harbor Terminus2 baseline |
+| 1 | `force_tool_choice_required` | `30/89` (`33.71%`) | `p = 0.0490` | `$72.37` | `101.8` | `+1` line (`tool_choice="required"`), `0` ctx overflows |
+| **4** | **`write_file_tool`** *(Frontier)* | **`32/89` (`35.96%`)** | **`p = 0.0192`** | **`$72.67`** | `108.9` | Native base64 `write_file` bypassing tmux |
+| **5** | **`latch_pending_completion`** *(Pareto Best)* | **`32/89` (`35.96%`)** | **`p = 0.0074`** | **`$64.26`** | **`97.4`** | `+10` lines latch (`-81.5%` cost vs. baseline, `-11.6%` vs. Iter 4) |
+| 6 | `read_file_tool_idle_nudge` *(Pareto)* | `31/89` (`34.83%`) | — | `$60.34` | `93.3` | Native `read_file` + idle nudge |
+| 7 | `auto_wait_coalesce` *(Pareto Min-Cost)* | `30/89` (`33.71%`) | — | **`$37.02`** | **`66.6`** | `-89.4%` cost (`$0.42`/task), timeout trade-off (`38`) |
+
+- **Union coverage (Iter 1–9)**: **`52/89` (`58.43%`)** distinct tasks solved across evolved iterations (`54/89 = 60.67%` including baselines).
+- **Table-8 Proposer telemetry**: `205` direct file/search reads + `38` bulk Python/Bash trace-mining scripts inspecting all `11/11` archived versions (`$73.55` total Proposer spend across 9 iterations).
 
 ## Development & Verification
 
@@ -67,7 +86,7 @@ End-to-end 3-agent run (`Organizer → Optimizer → Target`, Target `deepseek/d
 npm install
 npm run build       # generates ifaces.json via penguin-gen-ifaces
 npm run typecheck   # tsc --noEmit
-npm test            # vitest run (7 test files, 33 tests)
+npm test            # vitest run (7 test files, 39 tests)
 npm pack            # produces release tarball
 ```
 

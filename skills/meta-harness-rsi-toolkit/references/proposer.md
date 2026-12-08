@@ -106,3 +106,5 @@ Write `OUT/pending_eval.json` with exact JSON schema:
 ```
 
 Reply concisely to the Optimizer with `state_summary` and the candidate name(s) written.
+
+> **Source-Mode Reference**: When evolving executable Python/TypeScript harnesses (`harness_mode: source`), also consult `source-evolution-patterns.md` for dataset-agnostic structural patterns (tool-call enforcement, out-of-band file I/O, latched single-round completion gates, fail-open Turn-0 environment snapshots, and bounded wait coalescing) — apply them only when supported by concrete trace evidence.

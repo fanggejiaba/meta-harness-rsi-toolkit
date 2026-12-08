@@ -1,9 +1,9 @@
 {
   "name": "meta-harness-explorer",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "type": "module",
   "penguin": {
-    "version": "2026.12.05.1",
+    "version": "2026.12.08.1",
     "icon": "ui/icon.svg",
     "appCenter": {
       "show": true,

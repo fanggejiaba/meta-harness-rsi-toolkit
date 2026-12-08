@@ -1,7 +1,7 @@
 ---
 name: meta-harness-rsi-toolkit
 description: "Organize and run Meta-Harness (Lee et al. 2026, arXiv:2603.28052) with Organizer/Optimizer/Target isolation, Level 2 multi-component State (harness.md + scripts + stateless Target hooks) & Source code-space evolution, dual paper/deep-evo profiles, filesystem experience-store CLI, pre_tool_use anti-leakage guardrails, and interactive Evolution Explorer workbench."
-version: 2026.12.05.1
+version: 2026.12.08.1
 ---
 
 # Meta-Harness
@@ -16,7 +16,7 @@ Meta-Harness optimizes the **harness** wrapping a frozen base model — prompts,
 
 The Organizer needs `run_subagent` for frozen baseline/final measurements and `exec_command` to launch the Optimizer and invoke `scripts/mh-*.mjs`. If `run_subagent` is missing, you are a subagent: stop and say this Skill requires a top-level Session.
 
-If the user request only names this Skill, ask for the Target and Benchmark, and offer the self-contained 6-case `meta-harness-context-bench` demo in `references/demo-task.md`. If you are running inside a continuous Harbor training container (e.g., `/app/train_tasks/` with `/app/environment_access.md` and `/api/judge`, such as `GDPevo-essential`), follow `references/gdpevo-harbor.md` instead of the multi-agent host Organizer setup. Otherwise resolve the inputs below, asking only for missing essentials:
+If the user request only names this Skill, ask for the Target and Benchmark, and offer the self-contained 6-case `meta-harness-context-bench` demo in `references/demo-task.md`. If you are running inside a continuous Harbor training container (e.g., `/app/train_tasks/` with `/app/environment_access.md` and `/api/judge`), follow `references/harbor-continuous.md` instead of the multi-agent host Organizer setup. Otherwise resolve the inputs below, asking only for missing essentials:
 
 - `test_agent_id`: the Target, an existing Agent of this Project or `create: <id>` for a fresh one. Must differ from both the Organizer and Optimizer.
 - `benchmark_id`: a published Benchmark whose `benchmark_config.toml` status is neither literal `draft` nor `failed`. Its cases form Meta-Harness's search/validation set (`D_val`).
@@ -76,7 +76,7 @@ SCRIPTS      = OUT/method/scripts
 1. **Initialize `OUT/` and copy method assets.**
    - Run `node "<PLUGIN_SKILL>/scripts/mh-db.mjs" init --out "<OUT>" --experiment-id "<experiment_id>" --target "<test_agent_id>" --benchmark "<benchmark_id>" --mode "<state|source>" --profile "<paper|deep-evo>"` (passing `--test-benchmark "<test_benchmark_id>"` when present).
    - If `profile == "deep-evo"` and `warm_start_from` is supplied, run `node "<PLUGIN_SKILL>/scripts/mh-db.mjs" warm-start --out "<OUT>" --from "<warm_start_from>"` to mount a read-only cross-run transfer brief (`OUT/warm_start_context.md`).
-   - Copy `<PLUGIN_SKILL>/references/{evaluation.md,initialization.md,training.md,proposer.md,gdpevo-harbor.md}` (**NEVER copy `demo-task.md`**, which holds the demo benchmark's private rubric answers!) and `<PLUGIN_SKILL>/scripts/` into `OUT/method/` so the isolated Optimizer has immutable self-contained references and CLI tools.
+   - Copy `<PLUGIN_SKILL>/references/{evaluation.md,initialization.md,training.md,proposer.md,harbor-continuous.md,source-evolution-patterns.md}` (**NEVER copy `demo-task.md`**, which holds the demo benchmark's private rubric answers!) and `<PLUGIN_SKILL>/scripts/` into `OUT/method/` so the isolated Optimizer has immutable self-contained references and CLI tools.
    - Write `OUT/experiment.yaml` with full method metadata, `profile`, runtimes (`target` and `proposer`), parameters, declared Level 2 component scope (`OUT/components.yaml`), and any adaptations.
 2. **Prepare the Target & guard configuration (`references/initialization.md`).**
    - Create or verify `<test_agent_id>`, install the initial `H0` harness slot (or isolated `SOURCE` checkout), snapshot `TARGET/snapshots/v<h0_version>.tar.gz`, and record `OUT/versions/v<h0_version>.json`.

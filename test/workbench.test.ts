@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { createExplorerWorkbench } from "../workbenches/meta-harness-explorer/index.js";
 
 const tmpDirs: string[] = [];
@@ -14,6 +15,16 @@ function mkTmp() {
 afterEach(() => {
   while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
 });
+
+function put(root: string, file: string, data: unknown) {
+  const dest = path.join(root, file);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, typeof data === "string" ? data : JSON.stringify(data));
+}
+
+function yamlAt(root: string, file: string) {
+  return parseYaml(fs.readFileSync(path.join(root, file), "utf8"));
+}
 
 describe("workbenches/meta-harness-explorer handler (v0.3.0)", () => {
   it("registers an external OUT/ experiment and serves detail, bundle diff, and RFC-0002 export routes", async () => {
@@ -63,6 +74,13 @@ describe("workbenches/meta-harness-explorer handler (v0.3.0)", () => {
     const expDir = (exp.body as { exported_dir: string }).exported_dir;
     expect(fs.existsSync(path.join(expDir, "meta_info.yaml"))).toBe(true);
     expect(fs.existsSync(path.join(expDir, "test", "summary.yaml"))).toBe(true);
+    expect(yamlAt(expDir, "meta_info.yaml")).toMatchObject({
+      harness_name: "PenguinHarness", harness_version: "0.2.21", algorithm: "meta-harness-rsi-toolkit",
+      references: ["https://arxiv.org/abs/2603.28052"],
+    });
+    expect(yamlAt(expDir, "test/summary.yaml")).toMatchObject({
+      summary: "h1", score_mean: 85, score_std: 0, cost_mean: 0, cost_std: 0, n_input_tokens_mean: 0, duration_ms_std: 0,
+    });
   });
 
   it("launches an Organizer run with subscribe-before-run ordering and reconciles on task_end", async () => {
@@ -196,6 +214,7 @@ describe("workbenches/meta-harness-explorer handler (v0.3.0)", () => {
       JSON.stringify({ task_name: "task_one", verifier_result: { rewards: { reward: 1.0 } }, agent_result: { n_input_tokens: 3200, n_cache_tokens: 800, cost_usd: 0.25 } }),
     );
 
+    put(jobsDir, "smoke-kira-baseline/a__1/result.json", { task_name: "smoke", verifier_result: { rewards: { reward: 0 } } });
     const wb = createExplorerWorkbench({
       dataPaths: () => ({ dataDir, cacheDir: path.join(root, "cache"), stateDir: path.join(root, "state") }),
     });
@@ -212,6 +231,112 @@ describe("workbenches/meta-harness-explorer handler (v0.3.0)", () => {
     const detail = await wb.handle({ method: "GET", path: "/experiments/tb2-live", query: {}, headers: {}, body: null });
     expect(detail.status).toBe(200);
     expect((detail.body as { frontier: { _best_overall: { score: number } } }).frontier._best_overall.score).toBe(100);
+  });
+
+  it("syncs TB2 rollout and proposer telemetry and exports measured RFC-0002 phases through the POST routes", async () => {
+    const root = mkTmp();
+    const wb = createExplorerWorkbench({
+      dataPaths: () => ({ dataDir: path.join(root, "wb"), cacheDir: path.join(root, "cache"), stateDir: path.join(root, "state") }),
+    });
+    const post = (route: string, body: Record<string, unknown>) =>
+      wb.handle({ method: "POST", path: route, query: {}, headers: {}, body });
+    const logsDir = path.join(root, "logs");
+    const jobsDir = path.join(root, "jobs");
+    const agentsDir = path.join(root, "agents");
+    const start = "2026-12-05T00:00:00Z", finish = "2026-12-05T00:00:10Z";
+    put(logsDir, "evolution_summary.jsonl", [
+      { agent: "kira-baseline", iteration: 0, job_name: "smoke-kira-baseline", avg_pass_rate: 0.8,
+        import_path: "agents.baseline_kira:AgentHarness", hypothesis: "Try: a different agent", ts_utc: finish,
+        rollout_metrics: { total_cost_usd: 32, mean_turns: 6 } },
+      { agent: "log-only", iteration: 1, avg_pass_rate: 0.4, per_task: { easier: 0.8, harder: 0 },
+        rollout_metrics: { total_cost_usd: 2.25, mean_cost_usd: 0.75, mean_turns: 4 } },
+    ].map((r) => JSON.stringify(r)).join("\n"));
+    put(agentsDir, "baseline_kira.py", "# imported baseline");
+    put(agentsDir, "kira_baseline.py", "# fallback");
+    for (const job of ["smoke-kira-baseline", "kira-baseline", "kira-baseline-t1"]) {
+      put(jobsDir, `${job}/decoy__1/result.json`, { task_name: "wrong" });
+    }
+    const job = "evolve-kira-baseline-t1";
+    put(jobsDir, `${job}/alpha__a/result.json`, {
+      task_name: "terminal-bench/alpha", agent_result: { cost_usd: 0.25, n_input_tokens: 12, n_cache_tokens: 4, n_output_tokens: 2 },
+      started_at: start, finished_at: finish, agent_execution: { started_at: "2026-12-05T00:00:01Z", finished_at: "2026-12-05T00:00:04Z" },
+    });
+    put(jobsDir, `${job}/alpha__a/verifier/reward.txt`, "1.0\n");
+    put(jobsDir, `${job}/beta__b/result.json`, {
+      task_name: "terminal-bench/beta", exception_info: { exception_type: "Timeout" },
+      started_at: start, finished_at: finish,
+      agent_result: { cost_usd: 0.75, n_input_tokens: 20, n_cache_tokens: 8, n_output_tokens: 6 },
+    });
+    const session = "claude_sessions/20261205_iter1";
+    put(logsDir, `${session}/meta.json`, {
+      session_id: "s1", duration_seconds: 12.5, cost_usd: 1.125, files_read: { "agents/ignored.py": { reads: 99 } },
+    });
+    put(logsDir, `${session}/events.jsonl`, [
+      { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "cat jobs/run/result.json" } }] } },
+      { type: "assistant", parent_tool_use_id: "delegate", message: { content: [
+        { type: "tool_use", name: "Read", input: { file_path: "agents/baseline_kira.py" } },
+        { type: "text", text: "ignored" },
+      ] } },
+    ].map((r) => JSON.stringify(r)).join("\n"));
+    put(logsDir, "claude_sessions/20261204_iter0/meta.json", { files_read: { "logs/frontier_val.json": { reads: 1 } } });
+    put(logsDir, "claude_sessions/20261206_iter2/meta.json", { files_read: ["agents/future.py"], cost_usd: 100 });
+    const sync = await post("/experiments/sync-harbor", { id: "tb2", logsDir, jobsDir, agentsDir });
+    expect(sync.status).toBe(201);
+    expect(sync.body).toMatchObject({ ok: true, synced_candidates: 2, synced_events: 2, best: { name: "kira-baseline", score: 80 } });
+    const out = (sync.body as { dir: string }).dir;
+    expect(fs.readFileSync(path.join(out, "candidates/v0/harness.py"), "utf8")).toBe("# imported baseline");
+    const detail = await wb.handle({ method: "GET", path: "/experiments/tb2", query: {}, headers: {}, body: null });
+    expect(detail.body).toMatchObject({
+      candidates: [
+        { disk_score: 50, score: 80, import_path: "agents.baseline_kira:AgentHarness", error_count: 1, mean_turns: 6,
+          total_cost: 1, mean_cost: 0.5, score_std: expect.closeTo(100 / Math.sqrt(2)), duration_ms_std: expect.closeTo(7000 / Math.sqrt(2)),
+          total_trials: 2, passed_trials: 1, mean_input_tokens: 16, mean_cache_tokens: 6, mean_output_tokens: 4,
+          cases: { alpha: { mean_score: 100, duration_ms: 3000 }, beta: { mean_score: 0, error_reason: "Timeout", duration_ms: 10000 } } },
+        { disk_score: null, error_count: null, mean_turns: 4, total_cost: 2.25, mean_cost: 0.75,
+          cases: { easier: { mean_score: 80 }, harder: { mean_score: 0 } } },
+      ],
+      history: [{ total_cost: 1, mean_turns: 6, error_count: 1 }, { total_cost: 2.25, mean_turns: 4, error_count: null }],
+      access_stats: { distinct_prior_versions_inspected: 1, total_reads: 3, iterations_observed: 2,
+        proposer_total_cost_usd: 1.125, proposer_total_duration_sec: 12.5, bash_trace_analysis_calls: 1,
+        breakdown: { execution_traces: { count: 1 }, harness_source: { count: 1 }, score_summaries: { count: 1 } } },
+    });
+    const reads = fs.readFileSync(path.join(out, "proposer_access_log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(reads).toContainEqual(expect.objectContaining({ parent_tool_use_id: "delegate", tool_name: "Read", target_path: "agents/baseline_kira.py" }));
+
+    const route = "/experiments/tb2/export-rfc0002";
+    const exp = await post(route, { harnessName: "Test Harness", harnessVersion: "1.2.3", trainBenchmark: "tb2-train",
+      testBenchmark: "tb2-test", author: "test author", authorHomepage: "https://example.org/author",
+      reference: "https://example.org/a, https://example.org/b", algorithm: "custom" });
+    expect(exp.status).toBe(201);
+    expect(exp.body).toMatchObject({ train_phases: 2, winner_version: 0 });
+    const expDir = (exp.body as { exported_dir: string }).exported_dir;
+    expect(yamlAt(expDir, "meta_info.yaml")).toMatchObject({
+      harness_name: "Test Harness", harness_version: "1.2.3", training_data: ["tb2-train"], test_data: ["tb2-test"],
+      algorithm: "custom", author: { name: "test author", homepage: "https://example.org/author" },
+      references: ["https://example.org/a", "https://example.org/b"],
+    });
+    for (const [phase, benchmark] of [["train-1", "tb2-train"], ["test", "tb2-test"]] as const) {
+      const summary = yamlAt(expDir, `${phase}/summary.yaml`);
+      expect(summary).toMatchObject({
+        time: finish, summary: "Try: a different agent", score_mean: 80, score_std: expect.closeTo(100 / Math.sqrt(2)),
+        cost_mean: 0.5, cost_std: expect.closeTo(0.5 / Math.sqrt(2)), duration_ms_mean: 6500, duration_ms_std: expect.closeTo(7000 / Math.sqrt(2)),
+        n_input_tokens_mean: 16, n_input_tokens_std: expect.closeTo(8 / Math.sqrt(2)), n_cache_tokens_mean: 6,
+        n_cache_tokens_std: expect.closeTo(4 / Math.sqrt(2)), n_output_tokens_mean: 4, n_output_tokens_std: expect.closeTo(4 / Math.sqrt(2)),
+      });
+      const file = `${phase}/attempt-1.yaml`;
+      expect(fs.readFileSync(path.join(expDir, file), "utf8")).toMatch(/^- source:/);
+      expect(yamlAt(expDir, file)).toEqual([
+        { source: [{ benchmark_id: benchmark, task_id: "alpha" }], time: finish, score: 100, cost: 0.25,
+          duration_ms: 3000, n_input_tokens: 12, n_cache_tokens: 4, n_output_tokens: 2, error_reason: "" },
+        { source: [{ benchmark_id: benchmark, task_id: "beta" }], time: finish, score: 0, cost: 0.75,
+          duration_ms: 10000, n_input_tokens: 20, n_cache_tokens: 8, n_output_tokens: 6, error_reason: "Timeout" },
+      ]);
+    }
+    const noTraining = await post(route, { algorithm: "none", trainBenchmark: "" });
+    expect(noTraining.status).toBe(201);
+    const meta = yamlAt((noTraining.body as { exported_dir: string }).exported_dir, "meta_info.yaml");
+    expect(meta).not.toHaveProperty("algorithm");
+    expect(meta).not.toHaveProperty("training_data");
   });
 
   it("rejects non-Meta-Harness directories on register, bad diff versions, and missing sync sources", async () => {

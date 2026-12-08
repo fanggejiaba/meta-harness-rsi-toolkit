@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 const MH_DB = path.resolve(import.meta.dirname, "../skills/meta-harness-rsi-toolkit/scripts/mh-db.mjs");
 const tmpDirs: string[] = [];
@@ -19,6 +20,16 @@ afterEach(() => {
 
 function runDb(args: string[]) {
   return execFileSync(process.execPath, [MH_DB, ...args], { encoding: "utf8" });
+}
+
+function put(root: string, file: string, data: unknown) {
+  const dest = path.join(root, file);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, typeof data === "string" ? data : JSON.stringify(data));
+}
+
+function read(root: string, file: string) {
+  return fs.readFileSync(path.join(root, file), "utf8");
 }
 
 describe("mh-db.mjs Experience Store CLI", () => {
@@ -165,6 +176,131 @@ describe("mh-db.mjs Experience Store CLI", () => {
     expect(diff.unified_diff).toContain("+    bootstrap = True");
   });
 
+  it("prefers full evaluation trials and the imported agent, and retains both disk and summary measurements", () => {
+    const root = mkTmp();
+    const out = path.join(root, "OUT");
+    const real = "jobs/evolve-kira-baseline-t1";
+    const importPath = "agents.baseline_kira:AgentHarness";
+    for (const name of ["smoke-kira-baseline", "kira-baseline", "kira-baseline-t1", "smoke-no-disk"]) {
+      put(root, `jobs/${name}/wrong__1/result.json`, { task_name: "wrong" });
+    }
+    put(root, "agents/kira-baseline.py", "# not the imported agent");
+    put(root, "agents/baseline_kira.py", "# imported KIRA");
+    const task = {
+      task_name: "terminal-bench/fix-files",
+      started_at: "2026-12-05T01:00:00Z", finished_at: "2026-12-05T01:00:09Z",
+    };
+    put(root, `${real}/fix-files__a/result.json`, {
+      ...task, verifier_result: { rewards: { reward: "unavailable" } },
+      agent_execution: { started_at: "2026-12-05T01:00:01Z", finished_at: "2026-12-05T01:00:03Z" },
+      agent_result: { cost_usd: 0.25, n_input_tokens: 80, n_cache_tokens: 20, n_output_tokens: 6 },
+    });
+    put(root, `${real}/fix-files__a/verifier/reward.txt`, "1.0\n");
+    put(root, `${real}/fix-files__b/result.json`, {
+      ...task, started_at: "2026-12-05T01:01:00Z", finished_at: "2026-12-05T01:01:04Z",
+      agent_execution: { started_at: "2026-12-05T01:01:01Z" },
+      verifier_result: { rewards: { reward: 0 } }, exception_info: { exception_type: "Timeout" },
+      agent_result: { cost_usd: 0.75, n_input_tokens: 120, n_cache_tokens: 40, n_output_tokens: 10 },
+    });
+    put(root, `${real}/fix-files__b/verifier/reward.txt`, "1"); // numeric verifier reward wins, including zero
+    put(root, "logs/evolution_summary.jsonl", [
+      { agent: "kira-baseline", job_name: "smoke-kira-baseline", iteration: 0, import_path: importPath,
+        avg_pass_rate: 0.75, cases: { ignored: 100 }, mean_cost: 0.6,
+        rollout_metrics: { total_cost_usd: 99, mean_cost_usd: 22, mean_turns: 5 } },
+      { agent: "no-disk", iteration: 1, per_task: { alpha: 0.25, beta: 88, gamma: 1 },
+        rollout_metrics: { total_cost_usd: 1.35, mean_cost_usd: 0.45, mean_turns: 3, n_trials: 3 } },
+      { agent: "already-normalized", cases: { old: 42 }, per_task: { ignored: 0.5 } },
+    ].map((row) => JSON.stringify(row)).join("\n"));
+    runDb(["sync-harbor", "--out", out, "--logs-dir", path.join(root, "logs"), "--jobs-dir", path.join(root, "jobs"),
+      "--agents-dir", path.join(root, "agents")]);
+    const measured = JSON.parse(read(out, "candidates/v0/score.json"));
+    expect(read(out, "candidates/v0/harness.py")).toBe("# imported KIRA");
+    expect(measured).toMatchObject({
+      score: 75, disk_score: 50, total_cost: 1, mean_cost: 0.6, import_path: importPath,
+      mean_context_tokens: 130, total_trials: 2, passed_trials: 1, error_count: 1, mean_turns: 5,
+      mean_input_tokens: 100, mean_cache_tokens: 30, mean_output_tokens: 8, mean_duration_ms: 3000,
+    });
+    expect(measured.cases).toEqual({ "fix-files": {
+      mean_score: 50, n_trials: 2, errors: 1, cost: 0.5, duration_ms: 3000,
+      n_input_tokens: 100, n_cache_tokens: 30, n_output_tokens: 8, error_reason: "Timeout", time: "2026-12-05T01:01:04Z",
+    } });
+    for (const [key, diff] of Object.entries({
+      score_std: 100, cost_std: 0.5, duration_ms_std: 2000, n_input_tokens_std: 40, n_cache_tokens_std: 20, n_output_tokens_std: 4,
+    })) expect(measured[key]).toBeCloseTo(diff / Math.sqrt(2), 4);
+    const fromLog = JSON.parse(read(out, "candidates/v1/score.json"));
+    expect(fromLog).toMatchObject({
+      cases: { alpha: { mean_score: 25 }, beta: { mean_score: 88 }, gamma: { mean_score: 100 } },
+      total_cost: 1.35, mean_cost: 0.45, mean_turns: 3, error_count: null, disk_score: null,
+    });
+    expect(JSON.parse(read(out, "candidates/v2/score.json")).cases).toEqual({ old: 42 });
+    const history = read(out, "evolution_summary.jsonl").trim().split("\n").map((s) => JSON.parse(s));
+    expect(history[0]).toMatchObject({ total_cost: 1, mean_turns: 5, error_count: 1 });
+    expect(history[1]).toMatchObject({ total_cost: 1.35, mean_turns: 3, error_count: null });
+  });
+
+  it("matches explicit job, evolve-name-t1, name-t1, name, then a non-smoke substring in order", () => {
+    const root = mkTmp();
+    const out = path.join(root, "OUT");
+    const expected = ["named-job", "evolve-bravo-t1", "charlie-t1", "delta", "z-echo-trial"];
+    const rows = ["alpha", "bravo", "charlie", "delta", "echo"].map((agent, i) => {
+      for (const job of [`a-${agent}-partial`, agent, `${agent}-t1`, `evolve-${agent}-t1`].slice(0, 4 - Math.max(0, i - 1))) {
+        if (i < 4) put(root, `jobs/${job}/decoy__1/result.json`, { task_name: job });
+      }
+      put(root, `jobs/${expected[i]}/actual__1/result.json`, { task_name: expected[i] });
+      put(root, `jobs/smoke-${agent}/smoke__1/result.json`, { task_name: "smoke" });
+      return JSON.stringify({ agent, job_name: i === 0 ? "named-job" : `smoke-${agent}` });
+    });
+    put(root, "logs/evolution_summary.jsonl", rows.join("\n"));
+    runDb(["sync-harbor", "--out", out, "--logs-dir", path.join(root, "logs"), "--jobs-dir", path.join(root, "jobs")]);
+    expected.forEach((job, i) => expect(Object.keys(JSON.parse(read(out, `candidates/v${i}/score.json`)).cases)).toEqual([job]));
+  });
+
+  it("imports parent and subagent inspections, uses files_read only without events, and excludes unsynced sessions", () => {
+    const root = mkTmp();
+    const out = path.join(root, "OUT");
+    const sessions = "logs/claude_sessions";
+    put(root, "logs/evolution_summary.jsonl", { iteration: 1, agent: "agent-one", avg_pass_rate: 0.4 });
+    put(root, `${sessions}/20261204_iter0/meta.json`, {
+      cost_usd: 1.25, duration_seconds: 6.25,
+      files_read: { "agents/prior-a.py": { reads: 2 }, "notes.txt": { reads: 1 }, "logs/pending_eval.json": { reads: 1 } },
+    });
+    put(root, `${sessions}/20261205_iter1/meta.json`, {
+      cwd: "/project", session_id: "real-session", cost_usd: 0.5, duration_seconds: 12.75,
+      files_read: { "agents/must_not_count.py": { reads: 17 } },
+    });
+    const tool = (name: string, input: Record<string, string>) => ({ type: "tool_use", name, input });
+    const events = [
+      { type: "assistant", message: { content: [tool("Read", { file_path: "jobs/job/result.json" }),
+        tool("Grep", { path: "logs", glob: "evolution_summary.jsonl", pattern: "accuracy" }),
+        tool("Glob", { path: "prompt-templates", pattern: "*.md" })] } },
+      { type: "assistant", parent_tool_use_id: "parent", message: { content: [
+        tool("Read", { file_path: "/project/agents/baseline_kira.py" }),
+        tool("Bash", { command: "cat jobs/job/trajectory.json" }), tool("Bash", { command: "pwd" }),
+        tool("Write", { file_path: "agents/ignore.py" }), { type: "text", text: "agents/missing.py" },
+      ] } },
+    ];
+    put(root, `${sessions}/20261205_iter1/events.jsonl`, events.map((ev) => JSON.stringify(ev)).join("\n") + "\n{partial");
+    put(root, `${sessions}/20261206_iter2/meta.json`, { files_read: ["agents/future.py"], cost_usd: 84 });
+    put(root, `${sessions}/unrelated/meta.json`, { files_read: ["unrelated.py"], duration_seconds: 100 });
+    const args = ["sync-harbor", "--out", out, "--logs-dir", path.join(root, "logs")];
+    runDb(args);
+    const logs = read(out, "proposer_access_log.jsonl");
+    const rows = logs.trim().split("\n").map((s) => JSON.parse(s));
+    expect(rows.filter((r) => r.parent_tool_use_id === "parent").map((r) => r.target_path))
+      .toEqual(["agents/baseline_kira.py", "cat jobs/job/trajectory.json"]);
+    expect(logs).not.toMatch(/must_not_count|future|ignore\.py|unrelated\.py|pwd/);
+    const stats = JSON.parse(read(out, "proposer_access_stats.json"));
+    expect(stats).toMatchObject({
+      iterations_observed: 2, total_reads: 9, files_read_per_iteration_median: 4, files_read_per_iteration_range: [3, 5],
+      distinct_prior_versions_inspected: 2, bash_trace_analysis_calls: 1,
+      proposer_total_cost_usd: 1.75, proposer_total_duration_sec: 19,
+      breakdown: { harness_source: { count: 4 }, execution_traces: { count: 2 }, score_summaries: { count: 2 }, other: { count: 1 } },
+    });
+    runDb(args);
+    expect(read(out, "proposer_access_log.jsonl")).toBe(logs);
+    expect(JSON.parse(runDb(["audit-access", "--out", out]))).toEqual(stats);
+  });
+
   it("computes Paper Table-8 filesystem access stats and exports RFC-0002 layout", () => {
     const root = mkTmp();
     const outDir = path.join(root, "OUT");
@@ -189,6 +325,7 @@ describe("mh-db.mjs Experience Store CLI", () => {
     expect(stats.iterations_observed).toBe(1);
     expect(stats.total_reads).toBe(2);
     expect(stats.denied_leakage_attempts).toBe(1);
+    expect(stats.distinct_prior_versions_inspected).toBe(1);
     expect(stats.breakdown.harness_source.pct).toBe(50);
     expect(stats.breakdown.execution_traces.pct).toBe(50);
 
@@ -207,13 +344,58 @@ describe("mh-db.mjs Experience Store CLI", () => {
         "--model",
         "claude-haiku-4-5",
         "--provider",
-        "bedrock",
+        "bedrock", "--train-benchmark", "train-split", "--test-benchmark", "test-split",
+        "--harness-name", "My Harness", "--harness-version", "1.2.3", "--thinking", "high",
+        "--algorithm", "custom-plugin", "--author", "test team", "--author-homepage", "https://example.org/team",
+        "--reference", "https://example.org/first, https://example.org/second",
       ]),
     );
     expect(expRes.ok).toBe(true);
     expect(fs.existsSync(path.join(expRes.exported_dir, "meta_info.yaml"))).toBe(true);
     expect(fs.existsSync(path.join(expRes.exported_dir, "train-1", "summary.yaml"))).toBe(true);
     expect(fs.existsSync(path.join(expRes.exported_dir, "test", "attempt-1.yaml"))).toBe(true);
+    const exp = expRes.exported_dir;
+    expect(parseYaml(read(exp, "meta_info.yaml"))).toMatchObject({
+      harness_name: "My Harness", harness_version: "1.2.3", model_name: "claude-haiku-4-5", model_provider: "bedrock",
+      thinking_level: "high", algorithm: "custom-plugin", training_data: ["train-split"], test_data: ["test-split"],
+      author: { name: "test team", homepage: "https://example.org/team" }, references: ["https://example.org/first", "https://example.org/second"],
+    });
+    for (const [phase, benchmark] of [["train-1", "train-split"], ["test", "test-split"]] as const) {
+      const summary = parseYaml(read(exp, `${phase}/summary.yaml`));
+      expect(summary).toMatchObject({
+        time: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/), summary: "h0", score_mean: 75, score_std: 0,
+        cost_mean: 0, cost_std: 0, duration_ms_mean: 0, duration_ms_std: 0, n_input_tokens_mean: 0, n_input_tokens_std: 0,
+        n_cache_tokens_mean: 0, n_cache_tokens_std: 0, n_output_tokens_mean: 0, n_output_tokens_std: 0,
+      });
+      const attempt = read(exp, `${phase}/attempt-1.yaml`);
+      expect(attempt).toMatch(/^- source:/);
+      expect(parseYaml(attempt)).toEqual([{
+        source: [{ benchmark_id: benchmark, task_id: "c1" }], time: summary.time, score: 75, cost: 0, duration_ms: 0,
+        n_input_tokens: 0, n_cache_tokens: 0, n_output_tokens: 0, error_reason: "",
+      }]);
+    }
+  });
+
+  it.each(["none", ""])("omits disabled metadata (%j) and safely serializes empty and numeric-ID cases", (disabled) => {
+    const root = mkTmp();
+    const out = path.join(root, "OUT");
+    put(out, "candidates/v0/score.json", { version: 0, name: "h0", score: 0, cases: {} });
+    put(out, "finalized.json", { winner_test: {
+      score: 12, mean_cost: "NaN", archived_at_utc: "2026-12-05T12:00:00+08:00",
+      cases: { "0001": 12 }, hypothesis: "@test:\nsecond line",
+    } });
+    const { exported_dir } = JSON.parse(runDb(["export-rfc0002", "--out", out, "--dest", path.join(root, "dest"),
+      "--algorithm", disabled, "--train-benchmark", disabled, "--test-benchmark", "test-only"]));
+    const meta = parseYaml(read(exported_dir, "meta_info.yaml"));
+    expect(meta).not.toHaveProperty("training_data");
+    expect(meta).not.toHaveProperty("algorithm");
+    expect(meta).toMatchObject({ harness_name: "PenguinHarness", harness_version: "0.2.21",
+      references: ["https://arxiv.org/abs/2603.28052"], test_data: ["test-only"] });
+    expect(parseYaml(read(exported_dir, "train-1/attempt-1.yaml"))).toEqual([]);
+    expect(parseYaml(read(exported_dir, "test/summary.yaml"))).toMatchObject({
+      score_mean: 12, cost_mean: 0, time: "2026-12-05T04:00:00Z", summary: "@test:\nsecond line",
+    });
+    expect(parseYaml(read(exported_dir, "test/attempt-1.yaml"))[0].source).toEqual([{ benchmark_id: "test-only", task_id: "0001" }]);
   });
 
   it("supports top-k sorting by context tokens and live-jobs-only sync-harbor fallback", () => {
@@ -244,6 +426,7 @@ describe("mh-db.mjs Experience Store CLI", () => {
       path.join(liveJobs, "kira-baseline-t1", "task_a__1", "result.json"),
       JSON.stringify({ task_name: "task_a", verifier_result: { rewards: { reward: 0.0 } }, agent_result: { n_input_tokens: 4000, n_cache_tokens: 500, cost_usd: 0.72 } }),
     );
+    put(liveJobs, "smoke-kira-baseline/decoy__1/result.json", { task_name: "smoke-only" });
     const syncedOut = path.join(root, "SYNC_LIVE");
     const syncRes = JSON.parse(runDb(["sync-harbor", "--out", syncedOut, "--jobs-dir", liveJobs]));
     expect(syncRes.ok).toBe(true);

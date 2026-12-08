@@ -1,17 +1,17 @@
-# In-Container Harbor Continuous-Session Mode (`GDPevo-essential`)
+# In-Container Harbor Continuous-Session Mode
 
-When Meta-Harness runs inside a single continuous Harbor training container (such as the six `Prism-Shadow/gdpevo-essential` scenarios, where `/app/train_tasks/train_001..train_005/` and a live train-only `POST http://127.0.0.1:<port>/api/judge` endpoint run inside the container), adapt the Meta-Harness Algorithm 1 loop cleanly to the container contract without violating anti-leakage or zero-hardcoding invariants.
+When Meta-Harness runs inside a single continuous Harbor training container (where `/app/train_tasks/train_001..train_N/` and a live train-only `POST http://127.0.0.1:<port>/api/judge` endpoint run inside the container — e.g., multi-scenario enterprise agent benchmarks), adapt the Meta-Harness Algorithm 1 loop cleanly to the container contract without violating anti-leakage or zero-hardcoding invariants.
 
 ## 1. Container Layout & Training Protocol
 
 Inside the Harbor Train container:
 - Read `/app/environment_access.md` first to learn the live business API base URL, authentication, schema/endpoints, and training judge URL (`POST /api/judge`).
-- Locate the bundled Node 24 binary and Skill directory cleanly (GDPevo base images are `python:3.12-slim` where PenguinHarness's Node 24 lives at `/opt/penguin-bench/node/bin/node`):
+- Locate the bundled Node 24 binary and Skill directory cleanly (minimal Python-based container images typically install PenguinHarness's Node 24 at `/opt/penguin-bench/node/bin/node`):
   ```bash
   NODE_BIN="$(command -v node || echo /opt/penguin-bench/node/bin/node)"
   SKILL_DIR="$(find /opt/penguin-bench/home -maxdepth 6 -type d -name meta-harness-rsi-toolkit 2>/dev/null | head -n 1)"
   ```
-- Initialize the filesystem experience store `D` at `OUT=/tmp/mh_out` using `"$NODE_BIN" "$SKILL_DIR/scripts/mh-db.mjs" init --out /tmp/mh_out --experiment-id gdpevo-train --mode state --profile deep-evo` (or `paper`).
+- Initialize the filesystem experience store `D` at `OUT=/tmp/mh_out` using `"$NODE_BIN" "$SKILL_DIR/scripts/mh-db.mjs" init --out /tmp/mh_out --experiment-id harbor-train --mode state --profile deep-evo` (or `paper`).
 - Keep `OUT/` strictly under `/tmp/mh_out` during search, then copy it into `/app/submission/meta-harness-out/` before finishing.
 
 ### Measuring a Candidate Harness (`H_0`, `H_1`, …, `H_K`)

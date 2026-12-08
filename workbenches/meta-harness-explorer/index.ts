@@ -16,6 +16,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 interface WorkbenchRequest {
   method: string;
@@ -99,14 +100,11 @@ function roundTo(num: number, decimals: number): number {
   return Math.round(num * factor) / factor;
 }
 
-function yamlScalar(val: unknown): string {
-  if (val === null || val === undefined) return "null";
-  if (typeof val === "boolean" || typeof val === "number") return String(val);
-  const str = String(val);
-  if (/^[A-Za-z0-9_./:@+-]+$/.test(str) && !/^(true|false|null|yes|no|on|off|~)$/i.test(str)) {
-    return str;
-  }
-  return JSON.stringify(str);
+// Keep identifiers, ISO timestamps and free text strings even with YAML 1.1 readers.
+function yamlText(value: unknown): string {
+  const text = String(value ?? "");
+  return /^[A-Za-z_][A-Za-z0-9_./-]*$/.test(text) && !/^(?:y|n|yes|no|on|off|true|false|null)$/i.test(text)
+    ? text : JSON.stringify(text);
 }
 
 function readJsonSafe<T>(filePath: string, fallback: T): T {
@@ -343,65 +341,316 @@ function computeSimplePareto(candidates: Array<Record<string, unknown>>) {
   };
 }
 
+interface HarborResult {
+  task_name?: string;
+  verifier_result?: { rewards?: { reward?: number } };
+  agent_result?: { cost_usd?: number; n_input_tokens?: number; n_cache_tokens?: number; n_output_tokens?: number };
+  agent_execution?: { started_at?: string; finished_at?: string };
+  started_at?: string;
+  finished_at?: string;
+  exception_info?: { exception_type?: string };
+}
+
+interface HarborTrial {
+  score: number;
+  cost: number;
+  n_input_tokens: number;
+  n_cache_tokens: number;
+  n_output_tokens: number;
+  duration_ms: number;
+  time: string;
+  error: boolean;
+  error_reason: string;
+}
+
+function finiteNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function mean(vals: number[]): number {
+  return vals.reduce((sum, v) => sum + v, 0) / vals.length;
+}
+
+function sampleStd(vals: number[]): number {
+  if (vals.length <= 1) return 0;
+  const avg = mean(vals);
+  return Math.sqrt(vals.reduce((sum, v) => sum + (v - avg) ** 2, 0) / (vals.length - 1));
+}
+
+function elapsedMs(start?: string, end?: string): number | null {
+  if (!start || !end) return null;
+  const ms = Date.parse(end) - Date.parse(start);
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
 function scanHarborJob(jobDir: string | null) {
   if (!jobDir || !fs.existsSync(jobDir)) return null;
-  const cases: Record<string, { scores: number[]; errors: number }> = {};
-  let totalCtx = 0;
-  let ctxCount = 0;
-  let totalCost = 0;
-  let costCount = 0;
-  let totalTrials = 0;
-  let passedTrials = 0;
-
+  const byTask = new Map<string, HarborTrial[]>();
+  let hasCost = false;
   for (const entry of fs.readdirSync(jobDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const tr = readJsonSafe<Record<string, unknown> | null>(path.join(jobDir, entry.name, "result.json"), null);
+    const trialDir = path.join(jobDir, entry.name);
+    const tr = readJsonSafe<HarborResult | null>(path.join(trialDir, "result.json"), null);
     if (!tr) continue;
-    const taskName = String(tr.task_name ?? entry.name.split("__")[0] ?? entry.name);
-    const vr = (tr.verifier_result ?? {}) as Record<string, unknown>;
-    const rewards = (vr.rewards ?? {}) as Record<string, unknown>;
-    const rewardVal = typeof rewards.reward === "number" ? rewards.reward : 0;
-    const scorePct = rewardVal <= 1 ? rewardVal * 100 : rewardVal;
-
-    totalTrials++;
-    if (scorePct >= 100 || rewardVal >= 1) passedTrials++;
-    if (!cases[taskName]) cases[taskName] = { scores: [], errors: 0 };
-    cases[taskName]!.scores.push(scorePct);
-    if (tr.exception_info) cases[taskName]!.errors++;
-
-    const ar = (tr.agent_result ?? {}) as Record<string, unknown>;
-    const inTok = Number(ar.n_input_tokens ?? 0);
-    const cacheTok = Number(ar.n_cache_tokens ?? 0);
-    if (inTok + cacheTok > 0) {
-      totalCtx += inTok + cacheTok;
-      ctxCount++;
+    const taskName = String(tr.task_name ?? entry.name.split("__")[0] ?? entry.name).split("/").pop()!;
+    let reward = tr.verifier_result?.rewards?.reward;
+    if (typeof reward !== "number") {
+      const file = path.join(trialDir, "verifier", "reward.txt");
+      reward = fs.existsSync(file) ? parseFloat(fs.readFileSync(file, "utf8")) : 0;
     }
-    if (typeof ar.cost_usd === "number" && Number.isFinite(ar.cost_usd)) {
-      totalCost += ar.cost_usd;
-      costCount++;
-    }
+    reward = finiteNumber(reward);
+    const ar = tr.agent_result ?? {};
+    if (Number.isFinite(ar.cost_usd)) hasCost = true;
+    const trials = byTask.get(taskName) ?? [];
+    trials.push({
+      score: reward <= 1 ? reward * 100 : reward,
+      cost: finiteNumber(ar.cost_usd),
+      n_input_tokens: finiteNumber(ar.n_input_tokens),
+      n_cache_tokens: finiteNumber(ar.n_cache_tokens),
+      n_output_tokens: finiteNumber(ar.n_output_tokens),
+      duration_ms: elapsedMs(tr.agent_execution?.started_at, tr.agent_execution?.finished_at)
+        ?? elapsedMs(tr.started_at, tr.finished_at) ?? 0,
+      time: tr.finished_at ?? tr.started_at ?? utcNow(),
+      error: Boolean(tr.exception_info),
+      error_reason: tr.exception_info?.exception_type ?? "",
+    });
+    byTask.set(taskName, trials);
   }
+  if (!byTask.size) return null;
 
-  if (totalTrials === 0) return null;
-  const normalizedCases: Record<string, { mean_score: number; n_trials: number; errors: number }> = {};
-  let sumMean = 0;
-  for (const [cid, data] of Object.entries(cases).sort()) {
-    const mean = data.scores.reduce((a, b) => a + b, 0) / data.scores.length;
-    normalizedCases[cid] = { mean_score: roundTo(mean, 4), n_trials: data.scores.length, errors: data.errors };
-    sumMean += mean;
-  }
-  const caseCount = Object.keys(normalizedCases).length;
+  // One case represents the mean of its repeated trials. Keep failures even if a retry succeeded.
+  const normalizedCases = Object.fromEntries([...byTask.keys()].sort().map((cid) => {
+    const rows = byTask.get(cid)!;
+    return [cid, {
+      mean_score: roundTo(mean(rows.map((r) => r.score)), 4),
+      n_trials: rows.length,
+      errors: rows.filter((r) => r.error).length,
+      cost: mean(rows.map((r) => r.cost)),
+      duration_ms: Math.round(mean(rows.map((r) => r.duration_ms))),
+      n_input_tokens: Math.round(mean(rows.map((r) => r.n_input_tokens))),
+      n_cache_tokens: Math.round(mean(rows.map((r) => r.n_cache_tokens))),
+      n_output_tokens: Math.round(mean(rows.map((r) => r.n_output_tokens))),
+      error_reason: rows.find((r) => r.error_reason)?.error_reason ?? "",
+      time: rows.reduce((latest, r) => Date.parse(r.time) > Date.parse(latest.time) ? r : latest).time,
+    }] as const;
+  }));
+
+  const trials = [...byTask.values()].flat();
+  const costs = trials.map((r) => r.cost);
+  const inputs = trials.map((r) => r.n_input_tokens);
+  const caches = trials.map((r) => r.n_cache_tokens);
+  const outputs = trials.map((r) => r.n_output_tokens);
+  const contexts = trials.map((r) => r.n_input_tokens + r.n_cache_tokens).filter((n) => n > 0);
+  const durations = trials.map((r) => r.duration_ms);
   return {
-    score: caseCount > 0 ? roundTo(sumMean / caseCount, 4) : 0,
-    total_trials: totalTrials,
-    passed_trials: passedTrials,
-    mean_context_tokens: ctxCount > 0 ? Math.round(totalCtx / ctxCount) : null,
-    mean_cost: costCount > 0 ? roundTo(totalCost / costCount, 4) : null,
+    score: roundTo(mean(Object.values(normalizedCases).map((c) => c.mean_score)), 4),
+    score_std: sampleStd(trials.map((r) => r.score)),
+    total_trials: trials.length,
+    passed_trials: trials.filter((r) => r.score >= 100).length,
+    error_count: trials.filter((r) => r.error).length,
+    total_cost: hasCost ? costs.reduce((sum, cost) => sum + cost, 0) : null,
+    mean_cost: hasCost ? mean(costs) : null,
+    cost_std: sampleStd(costs),
+    mean_context_tokens: contexts.length ? Math.round(mean(contexts)) : null,
+    mean_input_tokens: mean(inputs),
+    n_input_tokens_std: sampleStd(inputs),
+    mean_cache_tokens: mean(caches),
+    n_cache_tokens_std: sampleStd(caches),
+    mean_output_tokens: mean(outputs),
+    n_output_tokens_std: sampleStd(outputs),
+    mean_duration_ms: mean(durations),
+    duration_ms_std: sampleStd(durations),
     cases: normalizedCases,
   };
 }
 
-function syncHarborToOutDir(
+function harborScoreFields(row: Record<string, unknown>, jm: ReturnType<typeof scanHarborJob>) {
+  const rollout = (row.rollout_metrics ?? {}) as Record<string, unknown>;
+  const perTaskCases = () => Object.fromEntries(
+    Object.entries(row.per_task ?? {}).flatMap(([task, val]) =>
+      typeof val === "number" && Number.isFinite(val)
+        ? [[task.split("/").pop(), { mean_score: val <= 1 ? val * 100 : val }]]
+        : []),
+  );
+  return {
+    cases: jm?.cases ?? row.cases ?? perTaskCases(),
+    disk_score: jm?.score ?? null,
+    score_std: jm?.score_std ?? row.score_std ?? null,
+    total_trials: jm?.total_trials ?? row.n_trials ?? rollout.n_trials ?? null,
+    passed_trials: jm?.passed_trials ?? null,
+    error_count: jm?.error_count ?? null,
+    total_cost: jm?.total_cost ?? rollout.total_cost_usd ?? null,
+    mean_cost: row.mean_cost ?? jm?.mean_cost ?? rollout.mean_cost_usd ?? null,
+    cost_std: jm?.cost_std ?? row.cost_std ?? null,
+    mean_turns: rollout.mean_turns ?? null,
+    mean_context_tokens: row.mean_context_tokens ?? jm?.mean_context_tokens ?? null,
+    mean_input_tokens: jm?.mean_input_tokens ?? row.mean_input_tokens ?? null,
+    n_input_tokens_std: jm?.n_input_tokens_std ?? row.n_input_tokens_std ?? null,
+    mean_cache_tokens: jm?.mean_cache_tokens ?? row.mean_cache_tokens ?? null,
+    n_cache_tokens_std: jm?.n_cache_tokens_std ?? row.n_cache_tokens_std ?? null,
+    mean_output_tokens: jm?.mean_output_tokens ?? row.mean_output_tokens ?? null,
+    n_output_tokens_std: jm?.n_output_tokens_std ?? row.n_output_tokens_std ?? null,
+    mean_duration_ms: row.mean_duration_ms ?? jm?.mean_duration_ms ?? null,
+    duration_ms_std: jm?.duration_ms_std ?? row.duration_ms_std ?? null,
+    import_path: row.import_path ?? null,
+  };
+}
+
+function harborAgentFiles(importPath: unknown, candName: string) {
+  const mod = typeof importPath === "string" && /^agents\.([A-Za-z_][\w]*):[A-Za-z_]\w*$/.exec(importPath);
+  return [...(mod ? [`${mod[1]}.py`] : []), `${candName}.py`, `${candName.replace(/-/g, "_")}.py`]
+    .filter((file) => path.basename(file) === file);
+}
+
+interface HarborSessionMeta {
+  session_id?: string;
+  timestamp?: string;
+  cwd?: string;
+  files_read?: Record<string, { reads?: number }> | string[];
+  cost_usd?: number;
+  duration_seconds?: number;
+}
+
+interface SessionEvent {
+  timestamp?: string;
+  parent_tool_use_id?: string;
+  message?: { content?: Array<{
+    type?: string; name?: string; input?: Record<string, string>;
+  }> };
+}
+
+function accessStats(rows: Array<Record<string, unknown>>) {
+  const byIter = new Map<string, Set<string>>();
+  const categories = { harness_source: 0, execution_traces: 0, score_summaries: 0, other: 0 };
+  const versionsTouched = new Set<string>();
+  let denied = 0;
+  let bashTraceCalls = 0;
+  for (const r of rows) {
+    if (r.decision === "deny") {
+      denied++;
+      continue;
+    }
+    const key = r.iteration != null ? `iter:${r.iteration}` : `session:${r.session_id ?? "unknown"}`;
+    const target = String(r.target_path ?? r.path ?? "");
+    const paths = byIter.get(key) ?? new Set<string>();
+    paths.add(target);
+    byIter.set(key, paths);
+    const cat = typeof r.category === "string" && Object.hasOwn(categories, r.category)
+      ? r.category as keyof typeof categories : "other";
+    categories[cat] += typeof r.read_count === "number" && r.read_count > 0 ? r.read_count : 1;
+    for (const m of target.matchAll(/\b(?:candidates\/(v\d+)\/|agents\/([A-Za-z0-9_-]+)\.py\b)/g)) {
+      versionsTouched.add((m[1] ?? m[2])!);
+    }
+    if (r.tool_name === "Bash" && cat === "execution_traces") bashTraceCalls++;
+  }
+
+  const counts = [...byIter.values()].map((paths) => paths.size).sort((a, b) => a - b);
+  const mid = Math.floor(counts.length / 2);
+  const median = counts.length ? (counts[mid]! + counts[Math.floor((counts.length - 1) / 2)]!) / 2 : 0;
+  const total = Object.values(categories).reduce((a, b) => a + b, 0);
+  const breakdown = Object.fromEntries(Object.entries(categories).map(([cat, count]) =>
+    [cat, { count, pct: total ? roundTo(100 * count / total, 1) : 0 }]));
+  return {
+    iterations_observed: counts.length,
+    total_reads: total,
+    denied_leakage_attempts: denied,
+    files_read_per_iteration_median: median,
+    files_read_per_iteration_range: [counts[0] ?? 0, counts.at(-1) ?? 0],
+    distinct_prior_versions_inspected: versionsTouched.size,
+    breakdown,
+    bash_trace_analysis_calls: bashTraceCalls,
+  };
+}
+
+function inspectionCategory(target: string) {
+  if (/\b(?:agents|prompt-templates)(?:\/|$)/i.test(target)) return "harness_source";
+  if (/\bjobs(?:\/|$)|trajectory|result\.json|pane/i.test(target)) return "execution_traces";
+  if (/evolution_summary|frontier_val|pending_eval|score\.json/i.test(target)) return "score_summaries";
+  return "other";
+}
+
+function inspectionTarget(tool: string, input: Record<string, string>) {
+  switch (tool) {
+    case "Read": return input.file_path;
+    case "Grep":
+    case "Glob": {
+      const glob = tool === "Glob" ? input.pattern : input.glob;
+      return input.path && glob ? path.join(input.path, glob) : input.path || glob || input.pattern;
+    }
+    case "Bash":
+      return /\b(?:jobs|logs|agents|prompt-templates)\/|trajectory\.json|result\.json|evolution_summary|frontier_val/i.test(input.command ?? "")
+        ? input.command : null;
+    default: return null;
+  }
+}
+
+async function importHarborSessions(outDir: string, logsDir: string | null, rawSummary: Array<Record<string, unknown>>) {
+  const root = logsDir && path.join(logsDir, "claude_sessions");
+  if (!root || !fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+  const maxIter = rawSummary.length
+    ? rawSummary.reduce((max, row) => Math.max(max, Number(row.iteration) || 0), 0) : Infinity;
+  const rows: Array<Record<string, unknown>> = [];
+  let cost = 0;
+  let duration = 0;
+  const sessions = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  for (const session of sessions) {
+    const match = /_iter(\d+)$/.exec(session);
+    if (!match || Number(match[1]) > maxIter) continue;
+    const iteration = Number(match[1]);
+    const dir = path.join(root, session);
+    const meta = readJsonSafe<HarborSessionMeta>(path.join(dir, "meta.json"), {}) ?? {};
+    cost += finiteNumber(meta.cost_usd);
+    duration += finiteNumber(meta.duration_seconds);
+    const record = (tool: string, target: string, ev?: SessionEvent, reads = 1) => {
+      if (tool !== "Bash" && meta.cwd && target.startsWith(meta.cwd + path.sep)) {
+        target = path.relative(meta.cwd, target);
+      }
+      rows.push({
+        ts_utc: ev?.timestamp ?? meta.timestamp ?? null,
+        iteration,
+        session_id: meta.session_id ?? session,
+        parent_tool_use_id: ev?.parent_tool_use_id ?? null,
+        tool_name: tool,
+        decision: "allow",
+        target_path: target,
+        category: inspectionCategory(target),
+        ...(reads > 1 ? { read_count: reads } : {}),
+      });
+    };
+
+    const events = path.join(dir, "events.jsonl");
+    if (fs.existsSync(events)) {
+      // Tool results can be very large; retain only inspections, never the whole event stream.
+      const lines = createInterface({ input: fs.createReadStream(events), crlfDelay: Infinity });
+      for await (const line of lines) {
+        let ev: SessionEvent;
+        try { ev = JSON.parse(line); } catch { continue; }
+        if (!Array.isArray(ev?.message?.content)) continue;
+        for (const block of ev.message.content) {
+          if (block?.type !== "tool_use" || !block.name || !block.input) continue;
+          const target = inspectionTarget(block.name, block.input);
+          if (typeof target === "string" && target) record(block.name, target, ev);
+        }
+      }
+    } else if (Array.isArray(meta.files_read)) {
+      for (const file of meta.files_read) if (typeof file === "string" && file) record("Read", file);
+    } else {
+      for (const [file, info] of Object.entries(meta.files_read ?? {})) {
+        const reads = info?.reads ?? 1;
+        if (Number.isSafeInteger(reads) && reads > 0) record("Read", file, undefined, reads);
+      }
+    }
+  }
+
+  fs.writeFileSync(path.join(outDir, "proposer_access_log.jsonl"), rows.map((r) => JSON.stringify(r) + "\n").join(""), "utf8");
+  writeJsonAtomic(path.join(outDir, "proposer_access_stats.json"), {
+    ...accessStats(rows),
+    proposer_total_cost_usd: roundTo(cost, 8),
+    proposer_total_duration_sec: roundTo(duration, 2),
+  });
+}
+
+async function syncHarborToOutDir(
   outDir: string,
   opts: { id: string; logsDir: string | null; jobsDir: string | null; agentsDir: string | null; benchmark: string },
 ) {
@@ -410,7 +659,7 @@ function syncHarborToOutDir(
   const jobMap = new Map<string, string>();
   if (opts.jobsDir && fs.existsSync(opts.jobsDir)) {
     for (const entry of fs.readdirSync(opts.jobsDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) jobMap.set(entry.name, path.join(opts.jobsDir, entry.name));
+      if (entry.isDirectory() && !entry.name.startsWith("smoke-")) jobMap.set(entry.name, path.join(opts.jobsDir, entry.name));
     }
   }
 
@@ -442,6 +691,8 @@ function syncHarborToOutDir(
       nextVer = Math.max(nextVer, ver + 1);
       const matchedJob =
         (typeof row.job_name === "string" ? jobMap.get(row.job_name) : undefined) ??
+        jobMap.get(`evolve-${candName}-t1`) ??
+        jobMap.get(`${candName}-t1`) ??
         jobMap.get(candName) ??
         [...jobMap.entries()].find(([k]) => k.includes(candName))?.[1] ??
         null;
@@ -459,7 +710,7 @@ function syncHarborToOutDir(
       fs.mkdirSync(vDir, { recursive: true });
       let harnessRel: string | null = null;
       if (opts.agentsDir && fs.existsSync(opts.agentsDir)) {
-        for (const fn of [`${candName}.py`, `${candName.replace(/-/g, "_")}.py`]) {
+        for (const fn of harborAgentFiles(row.import_path, candName)) {
           const p = path.join(opts.agentsDir, fn);
           if (fs.existsSync(p) && fs.statSync(p).isFile()) {
             fs.copyFileSync(p, path.join(vDir, "harness.py"));
@@ -474,9 +725,7 @@ function syncHarborToOutDir(
         iteration: iter,
         axis: row.axis ?? (iter === 0 ? "baseline" : "source"),
         score: roundTo(rawScore, 4),
-        mean_context_tokens: row.mean_context_tokens ?? jm?.mean_context_tokens ?? null,
-        mean_cost: row.mean_cost ?? jm?.mean_cost ?? null,
-        cases: jm?.cases ?? row.cases ?? {},
+        ...harborScoreFields(row, jm),
         hypothesis: row.hypothesis ?? row.summary ?? "",
         harness_artifact: harnessRel,
         archived_at_utc: row.ts_utc ?? utcNow(),
@@ -490,6 +739,10 @@ function syncHarborToOutDir(
         axis: scoreObj.axis,
         score: scoreObj.score,
         mean_context_tokens: scoreObj.mean_context_tokens,
+        mean_cost: scoreObj.mean_cost,
+        total_cost: scoreObj.total_cost,
+        mean_turns: scoreObj.mean_turns,
+        error_count: scoreObj.error_count,
         outcome: row.outcome ?? `synced: ${Number(scoreObj.score).toFixed(2)}`,
         hypothesis: scoreObj.hypothesis,
         ts_utc: scoreObj.archived_at_utc,
@@ -508,9 +761,7 @@ function syncHarborToOutDir(
         iteration: idx,
         axis: idx === 0 ? "baseline" : "source",
         score: jm.score,
-        mean_context_tokens: jm.mean_context_tokens,
-        mean_cost: jm.mean_cost,
-        cases: jm.cases,
+        ...harborScoreFields({}, jm),
         hypothesis: "Harbor job (live sync)",
         harness_artifact: null,
         archived_at_utc: utcNow(),
@@ -523,7 +774,11 @@ function syncHarborToOutDir(
         name: jName,
         axis: scoreObj.axis,
         score: jm.score,
-        mean_context_tokens: jm.mean_context_tokens,
+        mean_context_tokens: scoreObj.mean_context_tokens,
+        mean_cost: scoreObj.mean_cost,
+        total_cost: scoreObj.total_cost,
+        mean_turns: scoreObj.mean_turns,
+        error_count: scoreObj.error_count,
         outcome: `synced-live (${jm.passed_trials}/${jm.total_trials})`,
         hypothesis: scoreObj.hypothesis,
         ts_utc: scoreObj.archived_at_utc,
@@ -537,6 +792,7 @@ function syncHarborToOutDir(
     syncedSummary.map((r) => JSON.stringify(r)).join("\n") + (syncedSummary.length ? "\n" : ""),
     "utf8",
   );
+  await importHarborSessions(outDir, opts.logsDir, rawSummary);
   const frontier = computeSimplePareto(candidates);
   writeJsonAtomic(path.join(outDir, "frontier_val.json"), frontier);
   writeJsonAtomic(path.join(outDir, "meta.json"), {
@@ -552,17 +808,103 @@ function syncHarborToOutDir(
   return { synced_candidates: candidates.length, synced_events: syncedSummary.length, best: frontier._best_overall };
 }
 
+interface RfcOptions {
+  harnessName: string;
+  harnessVersion: string;
+  model: string;
+  provider: string;
+  thinking: string;
+  algorithm: string;
+  trainBenchmark?: string;
+  testBenchmark?: string;
+  author: string;
+  authorHomepage?: string;
+  reference?: string;
+}
+
+function writeRfcMetadata(expDir: string, expId: string, opts: RfcOptions, meta: Record<string, unknown>) {
+  const archivedBench = String(meta.benchmark_id ?? "").trim();
+  const train = (opts.trainBenchmark ?? (archivedBench || "train")).trim();
+  const hasTraining = train !== "" && train !== "none";
+  const test = opts.testBenchmark?.trim() || String(meta.test_benchmark_id ?? "").trim()
+    || (hasTraining ? opts.trainBenchmark?.trim() || archivedBench : archivedBench) || "test";
+  const algorithm = opts.algorithm.trim();
+  const references = (opts.reference ?? "https://arxiv.org/abs/2603.28052").split(",").map((s) => s.trim()).filter(Boolean);
+  const lines = [
+    `experiment_id: ${yamlText(expId)}`,
+    "status: draft",
+    `submit_time: ${yamlText(utcNow())}`,
+    `harness_name: ${yamlText(opts.harnessName)}`,
+    `harness_version: ${yamlText(opts.harnessVersion)}`,
+    `model_name: ${yamlText(opts.model)}`,
+    `model_provider: ${yamlText(opts.provider)}`,
+    `thinking_level: ${yamlText(opts.thinking)}`,
+    ...(algorithm && algorithm !== "none" ? [`algorithm: ${yamlText(algorithm)}`] : []),
+    ...(hasTraining ? ["training_data:", `  - ${yamlText(train)}`] : []),
+    "test_data:",
+    `  - ${yamlText(test)}`,
+    ...(references.length ? ["references:", ...references.map((url) => `  - ${yamlText(url)}`)] : []),
+    "author:",
+    `  name: ${yamlText(opts.author)}`,
+    ...(opts.authorHomepage?.trim() ? [`  homepage: ${yamlText(opts.authorHomepage.trim())}`] : []),
+  ];
+  fs.mkdirSync(expDir, { recursive: true });
+  fs.writeFileSync(path.join(expDir, "meta_info.yaml"), lines.join("\n") + "\n", "utf8");
+  return { train: hasTraining ? train : archivedBench || test, test };
+}
+
+function rfcTime(value: unknown, fallback: string) {
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z") : fallback;
+}
+
+function writeRfcPhase(phaseDir: string, cand: Record<string, unknown>, benchmark: string, fallbackName: unknown) {
+  fs.mkdirSync(phaseDir, { recursive: true });
+  const time = rfcTime(cand.time ?? cand.archived_at_utc ?? cand.ts_utc, utcNow());
+  const tasks: string[] = [];
+  const totals = { cost: 0, duration_ms: 0, n_input_tokens: 0, n_cache_tokens: 0, n_output_tokens: 0 };
+  const cases = (cand.cases ?? {}) as Record<string, number | Record<string, unknown>>;
+  for (const task of Object.keys(cases).sort()) {
+    const value = cases[task];
+    const info = typeof value === "number" ? { mean_score: value } : value ?? {};
+    tasks.push(
+      "- source:",
+      `    - benchmark_id: ${yamlText(benchmark)}`,
+      `      task_id: ${yamlText(task)}`,
+      `  time: ${yamlText(rfcTime(info.time, time))}`,
+      `  score: ${finiteNumber(info.mean_score ?? info.score)}`,
+    );
+    for (const key of Object.keys(totals) as Array<keyof typeof totals>) {
+      const n = finiteNumber(info[key]);
+      tasks.push(`  ${key}: ${n}`);
+      totals[key] += n;
+    }
+    tasks.push(`  error_reason: ${yamlText(info.error_reason ?? "")}`);
+  }
+  fs.writeFileSync(path.join(phaseDir, "attempt-1.yaml"), (tasks.length ? tasks.join("\n") : "[]") + "\n", "utf8");
+
+  const stats = {
+    score_mean: cand.score, score_std: cand.score_std,
+    cost_mean: cand.mean_cost, cost_std: cand.cost_std,
+    duration_ms_mean: cand.mean_duration_ms, duration_ms_std: cand.duration_ms_std,
+    n_input_tokens_mean: cand.mean_input_tokens, n_input_tokens_std: cand.n_input_tokens_std,
+    n_cache_tokens_mean: cand.mean_cache_tokens, n_cache_tokens_std: cand.n_cache_tokens_std,
+    n_output_tokens_mean: cand.mean_output_tokens, n_output_tokens_std: cand.n_output_tokens_std,
+    // RFC phase totals describe the single attempt file exported above.
+    n_attempt: 1, ...totals,
+  };
+  const summary = [
+    `time: ${yamlText(time)}`,
+    `summary: ${yamlText(cand.hypothesis || cand.name || fallbackName)}`,
+    ...Object.entries(stats).map(([key, value]) => `${key}: ${finiteNumber(value)}`),
+  ];
+  fs.writeFileSync(path.join(phaseDir, "summary.yaml"), summary.join("\n") + "\n", "utf8");
+}
+
 function exportRfc0002Package(
   exp: RegisteredExperiment,
   destRoot: string,
-  opts: {
-    leaderboard: string;
-    model: string;
-    provider: string;
-    thinking: string;
-    author: string;
-    harnessVersion: string;
-  },
+  opts: RfcOptions & { leaderboard: string },
 ) {
   const detail = loadExperimentDetail(exp);
   if (detail.candidates.length === 0) {
@@ -575,57 +917,10 @@ function exportRfc0002Package(
     detail.candidates[detail.candidates.length - 1]!;
 
   const expDir = path.join(destRoot, "experiments", opts.leaderboard, exp.id);
-  fs.mkdirSync(expDir, { recursive: true });
-
-  const metaObj = detail.meta as Record<string, unknown>;
-  const trainBench = String(metaObj.benchmark_id ?? "train");
-  const testBench = String(metaObj.test_benchmark_id ?? trainBench);
-
-  const metaLines = [
-    `experiment_id: ${yamlScalar(exp.id)}`,
-    `status: draft`,
-    `submit_time: ${yamlScalar(utcNow())}`,
-    `harness_name: PenguinHarness`,
-    `harness_version: ${yamlScalar(opts.harnessVersion)}`,
-    `model_name: ${yamlScalar(opts.model)}`,
-    `model_provider: ${yamlScalar(opts.provider)}`,
-    `thinking_level: ${yamlScalar(opts.thinking)}`,
-    `algorithm: meta-harness-rsi-toolkit`,
-    `training_data:`,
-    `  - ${yamlScalar(trainBench)}`,
-    `test_data:`,
-    `  - ${yamlScalar(testBench)}`,
-    `references:`,
-    `  - "https://arxiv.org/abs/2603.28052"`,
-    `author:`,
-    `  name: ${yamlScalar(opts.author)}`,
-  ];
-  fs.writeFileSync(path.join(expDir, "meta_info.yaml"), `${metaLines.join("\n")}\n`, "utf8");
-
-  const writePhase = (phaseDir: string, cand: Record<string, unknown>) => {
-    fs.mkdirSync(phaseDir, { recursive: true });
-    const summaryLines = [
-      `version: ${Number(cand.version ?? 0)}`,
-      `candidate_name: ${yamlScalar(cand.name ?? "")}`,
-      `score_mean: ${roundTo(Number(cand.score ?? 0), 4)}`,
-      `mean_context_tokens: ${cand.mean_context_tokens ?? "null"}`,
-      `cost_mean: ${cand.mean_cost ?? "null"}`,
-      `duration_ms_mean: ${cand.mean_duration_ms ?? "null"}`,
-    ];
-    fs.writeFileSync(path.join(phaseDir, "summary.yaml"), `${summaryLines.join("\n")}\n`, "utf8");
-    const taskLines = ["tasks:"];
-    const cases = (cand.cases ?? {}) as Record<string, unknown>;
-    for (const [cid, info] of Object.entries(cases).sort()) {
-      const sc = typeof info === "number" ? info : Number((info as Record<string, unknown>)?.mean_score ?? 0);
-      taskLines.push(`  - task_id: ${yamlScalar(cid)}`);
-      taskLines.push(`    score: ${roundTo(sc, 4)}`);
-    }
-    fs.writeFileSync(path.join(phaseDir, "attempt-1.yaml"), `${taskLines.join("\n")}\n`, "utf8");
-  };
-
-  detail.candidates.forEach((cand, idx) => writePhase(path.join(expDir, `train-${idx + 1}`), cand));
+  const benchmarks = writeRfcMetadata(expDir, exp.id, opts, detail.meta);
+  detail.candidates.forEach((cand, idx) => writeRfcPhase(path.join(expDir, `train-${idx + 1}`), cand, benchmarks.train, cand.name));
   const finalized = detail.finalized as { winner_test?: Record<string, unknown> } | null;
-  writePhase(path.join(expDir, "test"), finalized?.winner_test ?? winner);
+  writeRfcPhase(path.join(expDir, "test"), finalized?.winner_test ?? winner, benchmarks.test, winner.name);
 
   return {
     exported_dir: expDir,
@@ -857,7 +1152,7 @@ export function createExplorerWorkbench(host: WorkbenchHostLike) {
             ? body.id.trim()
             : path.basename(logsDir ?? jobsDir!).replace(/[^A-Za-z0-9._-]/g, "_");
         const outDir = path.join(dataDir, "experiments", rawId);
-        const synced = syncHarborToOutDir(outDir, {
+        const synced = await syncHarborToOutDir(outDir, {
           id: rawId,
           logsDir,
           jobsDir,
@@ -1016,6 +1311,12 @@ export function createExplorerWorkbench(host: WorkbenchHostLike) {
             provider: typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : "unknown",
             thinking: typeof body.thinking === "string" && body.thinking.trim() ? body.thinking.trim() : "medium",
             author: typeof body.author === "string" && body.author.trim() ? body.author.trim() : "fanggejiaba",
+            harnessName: typeof body.harnessName === "string" && body.harnessName.trim() ? body.harnessName.trim() : "PenguinHarness",
+            algorithm: typeof body.algorithm === "string" ? body.algorithm : "meta-harness-rsi-toolkit",
+            trainBenchmark: typeof body.trainBenchmark === "string" ? body.trainBenchmark : undefined,
+            testBenchmark: typeof body.testBenchmark === "string" ? body.testBenchmark : undefined,
+            authorHomepage: typeof body.authorHomepage === "string" ? body.authorHomepage : undefined,
+            reference: typeof body.reference === "string" ? body.reference : undefined,
             harnessVersion:
               typeof body.harnessVersion === "string" && body.harnessVersion.trim() ? body.harnessVersion.trim() : "0.2.21",
           });
